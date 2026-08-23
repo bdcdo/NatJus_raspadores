@@ -200,50 +200,81 @@ def pdf_local_valido(filepath: Path) -> bool:
     return False
 
 
-def download_pdf(
-    session: requests.Session, url: str, filepath: Path
-) -> str:
-    """Baixa um PDF com retries. Retorna status: sucesso/erro/ja_existia/link_quebrado.
+def url_candidatas(url: str) -> list[str]:
+    """URLs a tentar para um mesmo documento: a registrada e a de grafia corrigida.
 
-    `link_quebrado` (resposta 4xx) é definitivo: não vale repetir o pedido.
+    A listagem do TRF2 grafa o ano com um zero à esquerda em parte dos href de
+    2025, `parecer-0232-02025.pdf`, e dois nomes trazem espaços antes da extensão.
+    O `parse_year_page` copia o href sem normalizar, então o 404 que volta é do
+    nosso endereço e não do documento: um quinto dos 911 erros deste acervo é
+    disso, e não de link morto. Ver a issue 0062 do repositório
+    bdcdo/NatJus_raspadores.
+
+    **A original vem primeiro de propósito.** Se o TRF2 um dia servir mesmo um
+    arquivo com ano de cinco dígitos, o comportamento de hoje fica preservado, e
+    a correção só entra como fallback do que já falhou.
+
+    O nome de arquivo não é corrigido junto, e isso é decisão e não descuido: o
+    `metadados.csv` é append-only e a dedupe chaveia por `arquivo_local`, então
+    gravar o nome corrigido daria duas chaves ao mesmo parecer e inflaria o
+    `listado` do acervo. Corrige-se o endereço, preserva-se a chave.
+    """
+    base, _, nome = url.rpartition("/")
+    corrigido = re.sub(r"\s+\.pdf$", ".pdf", nome)
+    corrigido = re.sub(r"-0(\d{4})\.pdf$", r"-\1.pdf", corrigido)
+    if corrigido == nome:
+        return [url]
+    return [url, f"{base}/{corrigido}"]
+
+
+def download_pdf(
+    session: requests.Session, urls: list[str], filepath: Path
+) -> tuple[str, str]:
+    """Baixa um PDF com retries. Retorna (status, url_que_serviu).
+
+    Status: sucesso/erro/ja_existia/link_quebrado. Recebe lista de candidatas,
+    não uma URL: ver `url_candidatas`. Resposta 4xx passa à candidata seguinte;
+    se todas dão 4xx, o status é `link_quebrado`, definitivo.
     """
     if pdf_local_valido(filepath):
-        return "ja_existia"
+        return "ja_existia", urls[0]
 
     tmp_path = filepath.with_suffix(".tmp")
 
-    for attempt in range(1, MAX_RETRIES + 1):
-        try:
-            resp = session.get(url, timeout=TIMEOUT, stream=True)
-            if 400 <= resp.status_code < 500:
-                log.warning(f"  HTTP {resp.status_code}, link quebrado na origem: {url}")
-                _ = resp.content  # lê o corpo para a conexão voltar ao pool
-                return "link_quebrado"
-            resp.raise_for_status()
+    for url in urls:
+        for attempt in range(1, MAX_RETRIES + 1):
+            try:
+                resp = session.get(url, timeout=TIMEOUT, stream=True)
+                if 400 <= resp.status_code < 500:
+                    log.warning(f"  HTTP {resp.status_code}, link quebrado na origem: {url}")
+                    _ = resp.content  # lê o corpo para a conexão voltar ao pool
+                    break
+                resp.raise_for_status()
 
-            with open(tmp_path, "wb") as f:
-                for chunk in resp.iter_content(chunk_size=8192):
-                    f.write(chunk)
+                with open(tmp_path, "wb") as f:
+                    for chunk in resp.iter_content(chunk_size=8192):
+                        f.write(chunk)
 
-            # Validar PDF
-            with open(tmp_path, "rb") as f:
-                magic = f.read(4)
+                with open(tmp_path, "rb") as f:
+                    magic = f.read(4)
 
-            if magic != b"%PDF":
+                if magic != b"%PDF":
+                    tmp_path.unlink(missing_ok=True)
+                    log.warning(f"  Arquivo inválido (não é PDF): {url}")
+                    return "erro", url
+
+                tmp_path.rename(filepath)
+                return "sucesso", url
+
+            except requests.RequestException as e:
+                log.warning(f"  Tentativa {attempt}/{MAX_RETRIES} falhou: {e}")
                 tmp_path.unlink(missing_ok=True)
-                log.warning(f"  Arquivo inválido (não é PDF): {url}")
-                return "erro"
+                if attempt < MAX_RETRIES:
+                    time.sleep(2**attempt)
+        else:
+            return "erro", urls[0]
 
-            tmp_path.rename(filepath)
-            return "sucesso"
-
-        except requests.RequestException as e:
-            log.warning(f"  Tentativa {attempt}/{MAX_RETRIES} falhou: {e}")
-            tmp_path.unlink(missing_ok=True)
-            if attempt < MAX_RETRIES:
-                time.sleep(2**attempt)
-
-    return "erro"
+    return "link_quebrado", urls[0]
 
 
 # --- CSV ---
@@ -341,7 +372,9 @@ def main() -> int:
             log.info(f"  [{i}/{n}] {filename} — já processado")
             continue
 
-        status = download_pdf(session, entry["url_pdf"], filepath)
+        status, entry["url_pdf"] = download_pdf(
+            session, url_candidatas(entry["url_pdf"]), filepath
+        )
         # Link quebrado (4xx) é erro definitivo da origem: fica como "erro" no
         # CSV, mas não conta para o disjuntor, que mede site fora do ar
         link_quebrado = status == "link_quebrado"
