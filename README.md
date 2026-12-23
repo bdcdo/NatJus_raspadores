@@ -22,18 +22,18 @@ Este projeto automatiza a coleta desses documentos a partir das bases próprias 
 | 🏛️ DF | TJDFT | 3.213 | 3.213 | 100% |
 | | **Total** | **37.156** | **36.089** | **97,1%** |
 
-### Bases planejadas (ainda sem raspador)
+### Bases com raspador novo (coleta ainda não versionada)
 
-| Base | Acervo estimado | Dificuldade | Tecnologia |
-|------|-----------------|-------------|------------|
-| CE (TJCE) | 2.452 | Difícil | Playwright (reCAPTCHA) |
-| TRF3 (SP/MS) | 1.799 | Média | Playwright (Power BI) |
-| TRF4 Telessaúde | 400+ | Média | requests + BS4 |
-| RN (JFRN) | 200-300 | Fácil-Média | requests (API REST) |
-| TRF4 Curitiba | ~50 | Fácil | requests + BS4 |
-| TRF4 Londrina | 45 | Fácil | requests + BS4 |
-| SC (JFSC) | ~10-20 | Média | requests + BS4 |
-| RR (TJRR) | Pequeno | Média | requests + BS4 |
+| Base | Acervo estimado | Script | Fonte dos dados |
+|------|-----------------|--------|-----------------|
+| CE (TJCE) | 2.452 | `raspar_ce.py` | API do DataTables do portal (admin-ajax) |
+| TRF3 (SP/MS) | 1.799 | `raspar_trf3.py` | API pública do painel Power BI |
+| TRF4 Telessaúde | 400+ | `raspar_trf4_telessaude.py` | lista do TRF4 + página da nota no e-NatJus |
+| RN (JFRN) | 200-300 | `raspar_rn.py` | API REST da JFRN (texto integral em `textos/`, fora do git) |
+| TRF4 Curitiba | ~50 | `raspar_trf4_curitiba.py` | página estática do TRF4 |
+| TRF4 Londrina | 45 | `raspar_trf4_londrina.py` | página estática do TRF4 |
+| SC (JFSC) | ~10-20 | `raspar_trf4_telessaude.py` | as notas da JFSC hoje estão na página do Telessaúde do TRF4 |
+| RR (TJRR) | Pequeno | `raspar_rr.py` | API JSON do Dropfiles (portal de transparência) |
 
 ---
 
@@ -56,6 +56,13 @@ uv run python scrapers/raspar_sp.py    # São Paulo (TJSP)
 uv run python scrapers/raspar_mg.py    # Minas Gerais (TJMG)
 uv run python scrapers/raspar_rj.py    # Rio de Janeiro (TRF2)
 uv run python scrapers/raspar_df.py    # Distrito Federal (TJDFT)
+uv run python scrapers/raspar_ce.py    # Ceará (TJCE)
+uv run python scrapers/raspar_rn.py    # Rio Grande do Norte (JFRN)
+uv run python scrapers/raspar_rr.py    # Roraima (TJRR)
+uv run python scrapers/raspar_trf3.py  # TRF3 (SP/MS)
+uv run python scrapers/raspar_trf4_curitiba.py
+uv run python scrapers/raspar_trf4_londrina.py
+uv run python scrapers/raspar_trf4_telessaude.py
 ```
 
 Todos os raspadores suportam **retomada automática**: se interrompidos, basta rodar novamente que continuam de onde pararam.

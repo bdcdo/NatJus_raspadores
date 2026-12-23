@@ -283,6 +283,17 @@ def load_already_downloaded() -> set:
     return baixados
 
 
+def load_sem_pdf() -> set[str]:
+    """IDs já registrados como sem_pdf (para não repetir a linha a cada execução)."""
+    ids = set()
+    if CSV_PATH.exists():
+        with open(CSV_PATH, "r", encoding="utf-8-sig", newline="") as f:
+            for row in csv.DictReader(f):
+                if row.get("status_download") == "sem_pdf":
+                    ids.add(row["id"])
+    return ids
+
+
 def append_csv(entry: dict):
     with open(CSV_PATH, "a", encoding="utf-8-sig", newline="") as f:
         csv.DictWriter(f, fieldnames=CSV_COLUMNS).writerow(entry)
@@ -300,6 +311,7 @@ def main():
 
     setup()
     baixados = load_already_downloaded()
+    sem_pdf = load_sem_pdf()
 
     session = requests.Session()
     session.headers.update({"User-Agent": USER_AGENT})
@@ -328,7 +340,8 @@ def main():
         if status in ("sucesso", "ja_existia"):
             entry["caminho_local"] = filepath.as_posix()
         totals[status] += 1
-        append_csv(entry)
+        if not (status == "sem_pdf" and entry["id"] in sem_pdf):
+            append_csv(entry)
         log.info(f"  {rotulo} — {status}")
 
         if status not in ("ja_existia", "sem_pdf"):

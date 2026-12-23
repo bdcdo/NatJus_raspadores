@@ -21,10 +21,12 @@ Uso: uv run python scrapers/raspar_trf3.py [--limite N]
 import argparse
 import base64
 import csv
+import hashlib
 import json
 import logging
 import re
 import time
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -366,15 +368,16 @@ def build_items(session: requests.Session) -> list[dict]:
          "Data_Nota_Complementar", "URL_Nota_Complementar"),
     ]
     for tipo, prefixo, linhas, col_data, col_url in fontes:
-        vistos: dict[str, int] = {}
+        por_id = Counter(linha["ID"] for linha in linhas)
         for linha in sorted(linhas, key=lambda r: (r["ID"], clean(r[col_url]))):
             id_painel = linha["ID"]
-            # Se um ID tiver mais de um PDF, os seguintes ganham sufixo (-2, -3...)
-            base_id = f"{prefixo}-{id_painel}"
-            vistos[base_id] = vistos.get(base_id, 0) + 1
-            item_id = base_id if vistos[base_id] == 1 else f"{base_id}-{vistos[base_id]}"
             processo = clean(linha["Processo"])
             url = clean(linha[col_url])
+            # Se um ID tiver mais de um PDF, todos ganham sufixo derivado da URL,
+            # para o id não mudar quando o painel incluir outro PDF no mesmo ID
+            item_id = f"{prefixo}-{id_painel}"
+            if por_id[id_painel] > 1:
+                item_id += "-" + hashlib.sha1(url.encode()).hexdigest()[:8]
             data = ms_to_date(linha[col_data])
             item = {c: "" for c in CSV_COLUMNS}
             item.update(metadados(id_painel, processo))
@@ -442,14 +445,20 @@ def setup():
             csv.DictWriter(f, fieldnames=CSV_COLUMNS).writeheader()
 
 
-def load_already_downloaded() -> dict[str, str]:
-    """Último status de cada id já gravado no CSV."""
-    status = {}
+def load_ids_by_status(*statuses: str) -> set[str]:
+    """IDs com linha no CSV em algum dos status indicados."""
+    ids = set()
     if CSV_PATH.exists():
         with open(CSV_PATH, "r", encoding="utf-8-sig") as f:
             for row in csv.DictReader(f):
-                status[row["id"]] = row["status_download"]
-    return status
+                if row["status_download"] in statuses:
+                    ids.add(row["id"])
+    return ids
+
+
+def load_already_downloaded() -> set[str]:
+    """IDs já baixados (sucesso/ja_existia) no CSV."""
+    return load_ids_by_status("sucesso", "ja_existia")
 
 
 def append_csv(entry: dict):
@@ -478,7 +487,8 @@ def main():
     args = parser.parse_args()
 
     setup()
-    already = load_already_downloaded()
+    done = load_already_downloaded()
+    sem_pdf = load_ids_by_status("sem_pdf")
 
     session = requests.Session()
     session.headers.update({"User-Agent": USER_AGENT})
@@ -497,9 +507,9 @@ def main():
     totals = {"sucesso": 0, "ja_existia": 0, "erro": 0, "sem_pdf": 0}
     erros_seguidos = 0
     for i, item in enumerate(items, 1):
-        prev = already.get(item["id"])
-        if prev in ("sucesso", "ja_existia") or (prev == "sem_pdf" and not item["url_pdf"]):
-            totals["ja_existia" if prev != "sem_pdf" else "sem_pdf"] += 1
+        ja_baixado = item["id"] in done
+        if ja_baixado or (item["id"] in sem_pdf and not item["url_pdf"]):
+            totals["ja_existia" if ja_baixado else "sem_pdf"] += 1
             log.info(f"  [{i}/{len(items)}] {item['id']} — já processado")
             continue
 

@@ -16,6 +16,7 @@ import logging
 import re
 import time
 import unicodedata
+from collections import Counter
 from itertools import product
 from pathlib import Path
 from urllib.parse import quote, urljoin, urlsplit, urlunsplit
@@ -143,7 +144,6 @@ def parse_lista(session: requests.Session) -> list[dict]:
     conteudo = soup.find(id="divConteudo") or soup
 
     entries = []
-    ids_vistos = set()
     for el in conteudo.find_all("div", class_="wp-block-file"):
         a = el.find("a", href=True)
         if not a or not a["href"].lower().endswith(".pdf"):
@@ -153,9 +153,6 @@ def parse_lista(session: requests.Session) -> list[dict]:
         stem = href.rsplit("/", 1)[-1][: -len(".pdf")]
         # Remove o "?" antes do slug para o id não depender da correção da URL
         item_id = slugify(stem.replace("?", ""))
-        if item_id in ids_vistos:
-            item_id += "_" + hashlib.sha1(href.encode()).hexdigest()[:8]
-        ids_vistos.add(item_id)
 
         titulo = a.get_text(strip=True) or stem
         m_nt = re.match(r"NT\s*0*(\d+)", stem, re.IGNORECASE)
@@ -175,6 +172,13 @@ def parse_lista(session: requests.Session) -> list[dict]:
                 "_href": href,
             }
         )
+
+    # Nomes de arquivo que dão o mesmo slug: todos ganham sufixo derivado da
+    # URL, para o id não depender da ordem dos links na página
+    contagem = Counter(e["id"] for e in entries)
+    for e in entries:
+        if contagem[e["id"]] > 1:
+            e["id"] += "_" + hashlib.sha1(e["_href"].encode()).hexdigest()[:8]
 
     log.info(f"  {len(entries)} notas técnicas encontradas")
     return entries

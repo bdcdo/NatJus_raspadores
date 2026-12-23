@@ -246,12 +246,17 @@ def completa_entry(entry: dict, dados: dict):
 # --- Download ---
 
 
-def download_pdf(session: requests.Session, url: str, filepath: Path) -> str:
-    """Baixa um PDF com retries. Retorna status: sucesso/erro/ja_existia."""
+def pdf_local_valido(filepath: Path) -> bool:
     if filepath.exists() and filepath.stat().st_size > 0:
         with open(filepath, "rb") as f:
-            if f.read(4) == b"%PDF":
-                return "ja_existia"
+            return f.read(4) == b"%PDF"
+    return False
+
+
+def download_pdf(session: requests.Session, url: str, filepath: Path) -> str:
+    """Baixa um PDF com retries. Retorna status: sucesso/erro/ja_existia."""
+    if pdf_local_valido(filepath):
+        return "ja_existia"
 
     tmp_path = filepath.with_suffix(".tmp")
 
@@ -306,6 +311,17 @@ def load_already_downloaded() -> set[str]:
     return done
 
 
+def load_sem_pdf() -> set[str]:
+    """IDs já registrados como sem_pdf (para não repetir a linha a cada execução)."""
+    ids = set()
+    if CSV_PATH.exists():
+        with open(CSV_PATH, "r", encoding="utf-8-sig", newline="") as f:
+            for row in csv.DictReader(f):
+                if row.get("status_download") == "sem_pdf":
+                    ids.add(row["id"])
+    return ids
+
+
 def append_csv(entry: dict):
     """Adiciona uma linha ao CSV."""
     with open(CSV_PATH, "a", encoding="utf-8-sig", newline="") as f:
@@ -322,6 +338,7 @@ def main():
 
     setup()
     done = load_already_downloaded()
+    sem_pdf = load_sem_pdf()
     log.info(f"{len(done)} itens já processados no CSV")
 
     session = requests.Session()
@@ -351,7 +368,7 @@ def main():
             # Fallback: o próprio link da lista já é o PDF
             entry["url_pdf"] = entry["url_nota"]
 
-        if filepath.exists() or entry["url_pdf"]:
+        if entry["url_pdf"] or pdf_local_valido(filepath):
             status = download_pdf(session, entry["url_pdf"], filepath)
         else:
             status = "sem_pdf" if dados is not None else "erro"
@@ -362,7 +379,8 @@ def main():
             entry["caminho_local"] = filepath.as_posix()
         totals[status] += 1
 
-        append_csv(entry)
+        if not (status == "sem_pdf" and entry["id"] in sem_pdf):
+            append_csv(entry)
         log.info(f"  [{i}/{total}] {entry['id']} — {status}")
 
         if status == "sucesso":

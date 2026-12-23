@@ -78,6 +78,17 @@ def load_already_downloaded() -> set[str]:
     return done
 
 
+def load_sem_pdf() -> set[str]:
+    """IDs já registrados como sem_pdf (para não repetir a linha a cada execução)."""
+    ids = set()
+    if CSV_PATH.exists():
+        with open(CSV_PATH, "r", encoding="utf-8-sig", newline="") as f:
+            for row in csv.DictReader(f):
+                if row.get("status_download") == "sem_pdf":
+                    ids.add(row["id"])
+    return ids
+
+
 def append_csv(entry: dict):
     with open(CSV_PATH, "a", encoding="utf-8-sig", newline="") as f:
         csv.DictWriter(f, fieldnames=CSV_COLUMNS).writerow(entry)
@@ -234,6 +245,7 @@ def main():
 
     setup()
     done = load_already_downloaded()
+    sem_pdf = load_sem_pdf()
     if done:
         log.info(f"Retomada: {len(done)} itens já processados no CSV")
 
@@ -261,7 +273,8 @@ def main():
         if not entry["url_pdf"]:
             entry["status_download"] = "sem_pdf"
             totals["sem_pdf"] += 1
-            append_csv(entry)
+            if item_id not in sem_pdf:
+                append_csv(entry)
             log.info(f"  [{i}/{n}] {item_id} — sem_pdf")
             continue
 

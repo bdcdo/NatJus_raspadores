@@ -11,7 +11,7 @@ texto integral da nota (campo `textoParecer`). O link de PDF que a página
 monta é https://judsaude.jfrn.jus.br/judsaude/exibirNotaTecnica?idNotaTecnica=<id>;
 em 12/2026 esse host redirecionava todo acesso para a home da JFRN (também no
 navegador), então o script tenta o PDF e, de qualquer forma, guarda o texto
-integral em `textos/<id>.txt`.
+integral em `textos/jfrn_<id>.txt`.
 
 Uso: uv run python scrapers/raspar_rn.py [--limite N]
 """
@@ -116,22 +116,6 @@ def extrair_numero_nota(texto: str) -> str:
     """Número da nota no formulário novo ("Nota Técnica 168" no cabeçalho)."""
     m = re.search(r"Nota T[ée]cnica\s+(\d+)", (texto or "")[:300])
     return m.group(1) if m else ""
-
-
-def fetch_with_retry(
-    session: requests.Session, url: str, params: dict | None = None
-) -> requests.Response:
-    """GET com retry e backoff exponencial."""
-    for attempt in range(1, MAX_RETRIES + 1):
-        try:
-            resp = session.get(url, params=params, timeout=TIMEOUT)
-            resp.raise_for_status()
-            return resp
-        except requests.RequestException as e:
-            log.warning(f"  Tentativa {attempt}/{MAX_RETRIES} falhou para {url}: {e}")
-            if attempt < MAX_RETRIES:
-                time.sleep(2**attempt)
-    raise requests.RequestException(f"Falhou após {MAX_RETRIES} tentativas: {url}")
 
 
 # --- Coleta ---
@@ -263,17 +247,23 @@ def salvar_texto(texto: str, filepath: Path) -> bool:
     return True
 
 
-def pdf_disponivel(session: requests.Session, item_id: str) -> bool:
-    """Testa uma vez se o servidor de PDFs responde com PDF."""
-    try:
-        resp = session.get(PDF_URL.format(id=item_id), timeout=TIMEOUT, stream=True)
-        inicio = next(resp.iter_content(chunk_size=4), b"")
-        resp.close()
-        if inicio == b"%PDF":
-            return True
-        log.warning(f"Servidor de PDFs não devolveu PDF (foi para {resp.url})")
-    except requests.RequestException as e:
-        log.warning(f"Servidor de PDFs inacessível: {e}")
+def pdf_disponivel(session: requests.Session, item_ids: list[str]) -> bool:
+    """Testa se o servidor de PDFs devolve PDF para algum dos ids (até 3)."""
+    for item_id in item_ids[:3]:
+        try:
+            with session.get(
+                PDF_URL.format(id=item_id), timeout=TIMEOUT, stream=True
+            ) as resp:
+                inicio = next(resp.iter_content(chunk_size=4), b"")
+                if inicio == b"%PDF":
+                    return True
+                log.warning(
+                    f"Servidor de PDFs não devolveu PDF para {item_id} "
+                    f"(HTTP {resp.status_code}, foi para {resp.url})"
+                )
+        except requests.RequestException as e:
+            log.warning(f"Servidor de PDFs inacessível: {e}")
+        time.sleep(DELAY)
     return False
 
 
@@ -333,7 +323,9 @@ def main():
         itens = itens[: args.limite]
 
     pendentes = [i for i in itens if str(i["id"]) not in done]
-    tentar_pdf = bool(pendentes) and pdf_disponivel(session, str(pendentes[0]["id"]))
+    tentar_pdf = bool(pendentes) and pdf_disponivel(
+        session, [str(i["id"]) for i in pendentes]
+    )
     if pendentes and not tentar_pdf:
         log.warning(
             "PDFs indisponíveis: itens novos ficam com status 'erro' e só o texto "

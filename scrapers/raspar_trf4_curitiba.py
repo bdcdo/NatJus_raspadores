@@ -16,6 +16,7 @@ import logging
 import re
 import time
 import unicodedata
+from collections import Counter
 from pathlib import Path
 from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 
@@ -114,7 +115,6 @@ def parse_lista(session: requests.Session) -> list[dict]:
     conteudo = soup.find(id="divConteudo") or soup
 
     entries = []
-    ids_vistos = set()
     secao = ""
     for el in conteudo.find_all(["p", "div"]):
         if el.name == "p" and el.find("strong") and not el.find("a"):
@@ -129,9 +129,6 @@ def parse_lista(session: requests.Session) -> list[dict]:
         url_pdf = build_pdf_url(a["href"])
         stem = Path(urlsplit(a["href"]).path).stem
         item_id = slugify(stem)
-        if item_id in ids_vistos:
-            item_id += "_" + hashlib.sha1(url_pdf.encode()).hexdigest()[:8]
-        ids_vistos.add(item_id)
 
         titulo = a.get_text(strip=True) or stem
         tecnologia, doenca = split_titulo(titulo)
@@ -151,6 +148,13 @@ def parse_lista(session: requests.Session) -> list[dict]:
                 "status_download": "",
             }
         )
+
+    # Nomes de arquivo que dão o mesmo slug: todos ganham sufixo derivado da
+    # URL, para o id não depender da ordem dos links na página
+    contagem = Counter(e["id"] for e in entries)
+    for e in entries:
+        if contagem[e["id"]] > 1:
+            e["id"] += "_" + hashlib.sha1(e["url_pdf"].encode()).hexdigest()[:8]
 
     log.info(f"  {len(entries)} notas técnicas encontradas")
     return entries
