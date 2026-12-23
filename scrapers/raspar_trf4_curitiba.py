@@ -11,14 +11,12 @@ Uso: uv run python scrapers/raspar_trf4_curitiba.py [--limite N]
 
 import argparse
 import csv
-import hashlib
 import logging
 import re
 import time
 import unicodedata
-from collections import Counter
 from pathlib import Path
-from urllib.parse import quote, urljoin, urlsplit, urlunsplit
+from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
 
 import requests
 from bs4 import BeautifulSoup
@@ -62,7 +60,6 @@ log = logging.getLogger(__name__)
 
 
 def fetch_with_retry(session: requests.Session, url: str) -> requests.Response:
-    """Fetch com retry e backoff exponencial."""
     for attempt in range(1, MAX_RETRIES + 1):
         try:
             resp = session.get(url, timeout=TIMEOUT)
@@ -87,19 +84,28 @@ def build_pdf_url(href: str) -> str:
 
 
 def slugify(text: str) -> str:
-    """Converte texto em identificador ASCII seguro para nome de arquivo."""
     text = unicodedata.normalize("NFKD", text)
     text = text.encode("ascii", "ignore").decode("ascii")
     text = re.sub(r"[^A-Za-z0-9]+", "_", text).strip("_")
     return text.lower()
 
 
+def id_do_upload(url: str) -> str:
+    """Id a partir da pasta AAAA/MM do upload e do nome do arquivo.
+
+    ".../upload/jfpr/2019/12/ABIRATERONA.pdf" -> "2019-12-abiraterona"
+    """
+    caminho = unquote(urlsplit(url).path).split("/upload/", 1)[-1]
+    partes = caminho.rsplit(".", 1)[0].split("/")[1:]  # sem a pasta do órgão (jfpr)
+    return "-".join(slugify(p) for p in partes)
+
+
 def split_titulo(titulo: str) -> tuple[str, str]:
     """Separa "Medicamento-para-Doença" em (tecnologia, doença)."""
     partes = re.split(r"-para-", titulo, maxsplit=1, flags=re.IGNORECASE)
-    tecnologia = partes[0].replace("-", " ").replace("_", " ").strip()
-    doenca = partes[1].replace("-", " ").replace("_", " ").strip() if len(partes) > 1 else ""
-    return re.sub(r"\s+", " ", tecnologia), re.sub(r"\s+", " ", doenca)
+    tecnologia = re.sub(r"[-_\s]+", " ", partes[0]).strip()
+    doenca = re.sub(r"[-_\s]+", " ", partes[1]).strip() if len(partes) > 1 else ""
+    return tecnologia, doenca
 
 
 # --- Scraping ---
@@ -128,7 +134,6 @@ def parse_lista(session: requests.Session) -> list[dict]:
 
         url_pdf = build_pdf_url(a["href"])
         stem = Path(urlsplit(a["href"]).path).stem
-        item_id = slugify(stem)
 
         titulo = a.get_text(strip=True) or stem
         tecnologia, doenca = split_titulo(titulo)
@@ -136,7 +141,7 @@ def parse_lista(session: requests.Session) -> list[dict]:
 
         entries.append(
             {
-                "id": item_id,
+                "id": id_do_upload(url_pdf),
                 "titulo": titulo,
                 "tecnologia": tecnologia,
                 "doenca": doenca,
@@ -148,13 +153,6 @@ def parse_lista(session: requests.Session) -> list[dict]:
                 "status_download": "",
             }
         )
-
-    # Nomes de arquivo que dão o mesmo slug: todos ganham sufixo derivado da
-    # URL, para o id não depender da ordem dos links na página
-    contagem = Counter(e["id"] for e in entries)
-    for e in entries:
-        if contagem[e["id"]] > 1:
-            e["id"] += "_" + hashlib.sha1(e["url_pdf"].encode()).hexdigest()[:8]
 
     log.info(f"  {len(entries)} notas técnicas encontradas")
     return entries
@@ -205,26 +203,21 @@ def download_pdf(session: requests.Session, url: str, filepath: Path) -> str:
 
 
 def setup():
-    """Cria diretórios de saída e o CSV com cabeçalho, se não existir."""
     PDF_DIR.mkdir(parents=True, exist_ok=True)
     if not CSV_PATH.exists():
         with open(CSV_PATH, "w", encoding="utf-8-sig", newline="") as f:
             csv.DictWriter(f, fieldnames=CSV_COLUMNS).writeheader()
 
 
-def load_already_downloaded() -> set[str]:
-    """IDs já processados com sucesso (para retomada)."""
-    done = set()
-    if CSV_PATH.exists():
-        with open(CSV_PATH, "r", encoding="utf-8-sig", newline="") as f:
-            for row in csv.DictReader(f):
-                if row.get("status_download") in ("sucesso", "ja_existia"):
-                    done.add(row["id"])
-    return done
+def load_already_downloaded() -> dict[str, str]:
+    """Último status registrado de cada id no CSV (para retomada)."""
+    if not CSV_PATH.exists():
+        return {}
+    with open(CSV_PATH, "r", encoding="utf-8-sig", newline="") as f:
+        return {row["id"]: row["status_download"] for row in csv.DictReader(f)}
 
 
 def append_csv(entry: dict):
-    """Adiciona uma linha ao CSV."""
     with open(CSV_PATH, "a", encoding="utf-8-sig", newline="") as f:
         csv.DictWriter(f, fieldnames=CSV_COLUMNS).writerow(entry)
 
@@ -238,8 +231,8 @@ def main():
     args = parser.parse_args()
 
     setup()
-    done = load_already_downloaded()
-    log.info(f"{len(done)} itens já processados no CSV")
+    status_anterior = load_already_downloaded()
+    log.info(f"{len(status_anterior)} itens já registrados no CSV")
 
     session = requests.Session()
     session.headers.update({"User-Agent": USER_AGENT})
@@ -253,7 +246,8 @@ def main():
     total = len(entries)
 
     for i, entry in enumerate(entries, 1):
-        if entry["id"] in done:
+        anterior = status_anterior.get(entry["id"])
+        if anterior in ("sucesso", "ja_existia"):
             totals["pulado"] += 1
             log.info(f"  [{i}/{total}] {entry['id']} — já processado")
             continue
@@ -264,8 +258,9 @@ def main():
         if status in ("sucesso", "ja_existia"):
             entry["caminho_local"] = filepath.as_posix()
         totals[status] += 1
-
-        append_csv(entry)
+        # Repetir o erro de execuções anteriores não acrescenta linha
+        if status != anterior:
+            append_csv(entry)
         log.info(f"  [{i}/{total}] {entry['id']} — {status}")
 
         if status != "ja_existia":

@@ -45,6 +45,9 @@ TEXTO_DIR = OUTPUT_DIR / "textos"
 CSV_PATH = OUTPUT_DIR / "metadados.csv"
 
 PAGE_SIZE = 100
+# Para de tentar PDFs na execução após tantos retornos seguidos que não são PDF
+# (servidor de PDFs fora do ar ou redirecionando para a home)
+MAX_NAO_PDF_SEGUIDOS = 3
 DELAY = 0.5
 MAX_RETRIES = 3
 TIMEOUT = 30
@@ -121,6 +124,21 @@ def extrair_numero_nota(texto: str) -> str:
 # --- Coleta ---
 
 
+def get_json_with_retry(
+    session: requests.Session, url: str, params: dict, headers: dict
+) -> dict:
+    for attempt in range(1, MAX_RETRIES + 1):
+        try:
+            resp = session.get(url, params=params, headers=headers, timeout=TIMEOUT)
+            resp.raise_for_status()
+            return resp.json()
+        except (requests.RequestException, ValueError) as e:
+            log.warning(f"  Tentativa {attempt}/{MAX_RETRIES} falhou para {url}: {e}")
+            if attempt < MAX_RETRIES:
+                time.sleep(2**attempt)
+    raise requests.RequestException(f"Falhou após {MAX_RETRIES} tentativas: {url}")
+
+
 def listar_notas(session: requests.Session) -> list[dict]:
     """Percorre a API paginada e devolve os itens (com texto), ordenados por id."""
     headers = {"Authorization": f"Bearer {API_TOKEN}"}
@@ -136,18 +154,7 @@ def listar_notas(session: requests.Session) -> list[dict]:
             "doenca": "",
             "cid": "",
         }
-        for attempt in range(1, MAX_RETRIES + 1):
-            try:
-                resp = session.get(API_URL, params=params, headers=headers, timeout=TIMEOUT)
-                resp.raise_for_status()
-                dados = resp.json()
-                break
-            except (requests.RequestException, ValueError) as e:
-                log.warning(f"  Tentativa {attempt}/{MAX_RETRIES} (página {pagina}): {e}")
-                if attempt == MAX_RETRIES:
-                    raise
-                time.sleep(2**attempt)
-
+        dados = get_json_with_retry(session, API_URL, params, headers)
         total = dados.get("totalElements")
         for item in dados.get("content") or []:
             itens[item["id"]] = item
@@ -167,11 +174,10 @@ def listar_notas(session: requests.Session) -> list[dict]:
     return [itens[k] for k in sorted(itens)]
 
 
-def montar_entrada(item: dict) -> dict:
+def montar_entrada(item: dict, texto: str) -> dict:
     item_id = str(item["id"])
     doenca = item.get("doenca") or {}
     tipo = (item.get("tipoTratamento") or {}).get("descricao") or ""
-    texto = item.get("textoParecer") or ""
     data = extrair_data(texto)
     cid = limpar(doenca.get("cid"))
     nome_doenca = limpar(doenca.get("nome"))
@@ -247,26 +253,6 @@ def salvar_texto(texto: str, filepath: Path) -> bool:
     return True
 
 
-def pdf_disponivel(session: requests.Session, item_ids: list[str]) -> bool:
-    """Testa se o servidor de PDFs devolve PDF para algum dos ids (até 3)."""
-    for item_id in item_ids[:3]:
-        try:
-            with session.get(
-                PDF_URL.format(id=item_id), timeout=TIMEOUT, stream=True
-            ) as resp:
-                inicio = next(resp.iter_content(chunk_size=4), b"")
-                if inicio == b"%PDF":
-                    return True
-                log.warning(
-                    f"Servidor de PDFs não devolveu PDF para {item_id} "
-                    f"(HTTP {resp.status_code}, foi para {resp.url})"
-                )
-        except requests.RequestException as e:
-            log.warning(f"Servidor de PDFs inacessível: {e}")
-        time.sleep(DELAY)
-    return False
-
-
 # --- CSV ---
 
 
@@ -278,23 +264,12 @@ def setup():
             csv.DictWriter(f, fieldnames=CSV_COLUMNS).writeheader()
 
 
-def load_already_downloaded() -> set[str]:
-    """IDs já processados com sucesso (para retomada)."""
-    done = set()
-    if CSV_PATH.exists():
-        with open(CSV_PATH, "r", encoding="utf-8-sig", newline="") as f:
-            for row in csv.DictReader(f):
-                if row.get("status_download") in ("sucesso", "ja_existia"):
-                    done.add(row["id"])
-    return done
-
-
-def load_registered() -> set[str]:
-    """Todos os IDs que já têm linha no CSV, com qualquer status."""
+def load_already_downloaded() -> dict[str, str]:
+    """Último status registrado de cada id no CSV (para retomada)."""
     if not CSV_PATH.exists():
-        return set()
+        return {}
     with open(CSV_PATH, "r", encoding="utf-8-sig", newline="") as f:
-        return {row["id"] for row in csv.DictReader(f)}
+        return {row["id"]: row["status_download"] for row in csv.DictReader(f)}
 
 
 def append_csv(entry: dict):
@@ -311,8 +286,8 @@ def main():
     args = parser.parse_args()
 
     setup()
-    done = load_already_downloaded()
-    log.info(f"Já processados: {len(done)}")
+    status_anterior = load_already_downloaded()
+    log.info(f"Já registrados no CSV: {len(status_anterior)}")
 
     session = requests.Session()
     session.headers.update({"User-Agent": USER_AGENT})
@@ -322,55 +297,52 @@ def main():
     if args.limite:
         itens = itens[: args.limite]
 
-    pendentes = [i for i in itens if str(i["id"]) not in done]
-    tentar_pdf = bool(pendentes) and pdf_disponivel(
-        session, [str(i["id"]) for i in pendentes]
-    )
-    if pendentes and not tentar_pdf:
-        log.warning(
-            "PDFs indisponíveis: itens novos ficam com status 'erro' e só o texto "
-            "integral (textos/) é salvo; quando o servidor voltar, rodar de novo baixa os PDFs"
-        )
-
-    totals = {"sucesso": 0, "ja_existia": 0, "erro": 0, "sem_pdf": 0}
-
-    # Sem servidor de PDFs, uma nova execução não acrescenta nada aos itens
-    # já registrados; pulá-los evita linhas repetidas no CSV.
-    if not tentar_pdf:
-        done |= load_registered()
+    totals = {"sucesso": 0, "ja_existia": 0, "erro": 0, "pulado": 0}
+    nao_pdf_seguidos = 0
 
     for i, item in enumerate(itens, 1):
-        entry = montar_entrada(item)
-        item_id = entry["id"]
-
-        if item_id in done:
-            totals["ja_existia"] += 1
+        item_id = str(item["id"])
+        anterior = status_anterior.get(item_id)
+        if anterior in ("sucesso", "ja_existia"):
+            totals["pulado"] += 1
             log.info(f"  [{i}/{len(itens)}] {item_id} — já processado")
             continue
 
+        texto = item.get("textoParecer") or ""
+        entry = montar_entrada(item, texto)
         texto_path = TEXTO_DIR / f"jfrn_{item_id}.txt"
-        if salvar_texto(item.get("textoParecer") or "", texto_path):
+        if salvar_texto(texto, texto_path):
             entry["caminho_texto"] = texto_path.as_posix()
 
-        if tentar_pdf:
-            filepath = PDF_DIR / f"jfrn_{item_id}.pdf"
+        filepath = PDF_DIR / f"jfrn_{item_id}.pdf"
+        if nao_pdf_seguidos < MAX_NAO_PDF_SEGUIDOS:
             status = download_pdf(session, entry["url_pdf"], filepath)
-            if status in ("sucesso", "ja_existia"):
-                entry["caminho_local"] = filepath.as_posix()
-            time.sleep(DELAY)
+            if status != "ja_existia":
+                time.sleep(DELAY)
+            nao_pdf_seguidos = nao_pdf_seguidos + 1 if status == "erro" else 0
+            if nao_pdf_seguidos == MAX_NAO_PDF_SEGUIDOS:
+                log.warning(
+                    f"{MAX_NAO_PDF_SEGUIDOS} tentativas seguidas sem PDF: os demais itens "
+                    "ficam com status 'erro' e só o texto integral (textos/) é salvo; "
+                    "quando o servidor voltar, rodar de novo baixa os PDFs"
+                )
         else:
             status = "erro"
 
         entry["status_download"] = status
+        if status in ("sucesso", "ja_existia"):
+            entry["caminho_local"] = filepath.as_posix()
         totals[status] += 1
-        append_csv(entry)
+        # Repetir o erro de execuções anteriores não acrescenta linha
+        if status != anterior:
+            append_csv(entry)
         log.info(f"  [{i}/{len(itens)}] {item_id} — {status}")
 
     log.info("=" * 60)
     log.info("CONCLUÍDO!")
     log.info(
         f"  Baixados: {totals['sucesso']} | Já existiam: {totals['ja_existia']} | "
-        f"Erros: {totals['erro']}"
+        f"Pulados (CSV): {totals['pulado']} | Erros: {totals['erro']}"
     )
     log.info(f"  PDFs em: {PDF_DIR.resolve()}")
     log.info(f"  Textos em: {TEXTO_DIR.resolve()}")

@@ -91,7 +91,6 @@ log = logging.getLogger(__name__)
 def fetch_with_retry(
     session: requests.Session, url: str, params=None, timeout: int = TIMEOUT
 ) -> requests.Response:
-    """Fetch com retry e backoff exponencial."""
     for attempt in range(1, MAX_RETRIES + 1):
         try:
             resp = session.get(url, params=params, timeout=timeout)
@@ -130,8 +129,10 @@ def parse_paragrafo(p) -> dict:
         if m:
             rotulo = m.group(1).strip().lower()
             campos.setdefault(rotulo, m.group(2).strip())
-        if not data and RE_DATA.search(linha) and (not m or "data" in m.group(1).lower()):
-            data = RE_DATA.search(linha).group(1)
+        if not data and (not m or "data" in m.group(1).lower()):
+            m_data = RE_DATA.search(linha)
+            if m_data:
+                data = m_data.group(1)
 
     doenca = campos.get("diagnóstico") or campos.get("cid") or ""
     tecnologia = next((campos[r] for r in ROTULOS_TECNOLOGIA if campos.get(r)), "")
@@ -168,25 +169,20 @@ def parse_lista(session: requests.Session) -> list[dict]:
         campos = parse_paragrafo(p) if p else {}
         m_cid = RE_CID.match(campos.get("doenca", ""))
 
-        entries.append(
+        entry = {c: "" for c in CSV_COLUMNS}
+        entry.update(
             {
                 "id": item_id,
                 "titulo": titulo,
                 "data_conclusao": campos.get("data_conclusao", ""),
-                "ano": "",
                 "doenca": campos.get("doenca", ""),
                 "cid": m_cid.group(1) if m_cid else "",
                 "tecnologia": campos.get("tecnologia", ""),
-                "tipo_tecnologia": "",
-                "conclusao": "",
-                "status_nota": "",
                 "url_origem": LISTA_URL,
                 "url_nota": href,
-                "url_pdf": "",
-                "caminho_local": "",
-                "status_download": "",
             }
         )
+        entries.append(entry)
 
     log.info(f"  {n_links} links na página, {len(entries)} notas únicas")
     return entries
@@ -293,37 +289,21 @@ def download_pdf(session: requests.Session, url: str, filepath: Path) -> str:
 
 
 def setup():
-    """Cria diretórios de saída e o CSV com cabeçalho, se não existir."""
     PDF_DIR.mkdir(parents=True, exist_ok=True)
     if not CSV_PATH.exists():
         with open(CSV_PATH, "w", encoding="utf-8-sig", newline="") as f:
             csv.DictWriter(f, fieldnames=CSV_COLUMNS).writeheader()
 
 
-def load_already_downloaded() -> set[str]:
-    """IDs já processados com sucesso (para retomada)."""
-    done = set()
-    if CSV_PATH.exists():
-        with open(CSV_PATH, "r", encoding="utf-8-sig", newline="") as f:
-            for row in csv.DictReader(f):
-                if row.get("status_download") in ("sucesso", "ja_existia"):
-                    done.add(row["id"])
-    return done
-
-
-def load_sem_pdf() -> set[str]:
-    """IDs já registrados como sem_pdf (para não repetir a linha a cada execução)."""
-    ids = set()
-    if CSV_PATH.exists():
-        with open(CSV_PATH, "r", encoding="utf-8-sig", newline="") as f:
-            for row in csv.DictReader(f):
-                if row.get("status_download") == "sem_pdf":
-                    ids.add(row["id"])
-    return ids
+def load_already_downloaded() -> dict[str, str]:
+    """Último status registrado de cada id no CSV (para retomada)."""
+    if not CSV_PATH.exists():
+        return {}
+    with open(CSV_PATH, "r", encoding="utf-8-sig", newline="") as f:
+        return {row["id"]: row["status_download"] for row in csv.DictReader(f)}
 
 
 def append_csv(entry: dict):
-    """Adiciona uma linha ao CSV."""
     with open(CSV_PATH, "a", encoding="utf-8-sig", newline="") as f:
         csv.DictWriter(f, fieldnames=CSV_COLUMNS).writerow(entry)
 
@@ -337,9 +317,8 @@ def main():
     args = parser.parse_args()
 
     setup()
-    done = load_already_downloaded()
-    sem_pdf = load_sem_pdf()
-    log.info(f"{len(done)} itens já processados no CSV")
+    status_anterior = load_already_downloaded()
+    log.info(f"{len(status_anterior)} itens já registrados no CSV")
 
     session = requests.Session()
     session.headers.update({"User-Agent": USER_AGENT})
@@ -353,7 +332,8 @@ def main():
     total = len(entries)
 
     for i, entry in enumerate(entries, 1):
-        if entry["id"] in done:
+        anterior = status_anterior.get(entry["id"])
+        if anterior in ("sucesso", "ja_existia"):
             totals["pulado"] += 1
             log.info(f"  [{i}/{total}] {entry['id']} — já processado")
             continue
@@ -368,7 +348,9 @@ def main():
             # Fallback: o próprio link da lista já é o PDF
             entry["url_pdf"] = entry["url_nota"]
 
-        if entry["url_pdf"] or pdf_local_valido(filepath):
+        if pdf_local_valido(filepath):
+            status = "ja_existia"
+        elif entry["url_pdf"]:
             status = download_pdf(session, entry["url_pdf"], filepath)
         else:
             status = "sem_pdf" if dados is not None else "erro"
@@ -379,7 +361,8 @@ def main():
             entry["caminho_local"] = filepath.as_posix()
         totals[status] += 1
 
-        if not (status == "sem_pdf" and entry["id"] in sem_pdf):
+        # Repetir erro/sem_pdf de execuções anteriores não acrescenta linha
+        if status != anterior:
             append_csv(entry)
         log.info(f"  [{i}/{total}] {entry['id']} — {status}")
 

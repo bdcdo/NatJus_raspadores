@@ -68,7 +68,6 @@ log = logging.getLogger(__name__)
 def fetch_with_retry(
     session: requests.Session, url: str, params: dict | None = None
 ) -> requests.Response:
-    """GET com retry e backoff exponencial."""
     for attempt in range(1, MAX_RETRIES + 1):
         try:
             resp = session.get(url, params=params, timeout=TIMEOUT)
@@ -113,18 +112,16 @@ RE_DESTINATARIO = re.compile(
     r"(?:jovem|crian[çc]a|infante|paciente|menor)\b.*$",
     re.IGNORECASE,
 )
-# Marcas administrativas no fim do título: "2º Grau", "24h", "GEAP", "(Justiça Federal)"
+# Marcas administrativas no fim do título, uma ou mais em sequência:
+# "2º Grau", "24h", "GEAP", "(Justiça Federal)"
 RE_MARCAS = re.compile(
-    r"[\s.,(-]*(?:2[º°]\s*Grau|\d+\s*h|GEAP|Justi[çc]a\s+Federal)[\s.)]*$",
+    r"(?:[\s.,(-]*(?:2[º°]\s*Grau|\d+\s*h|GEAP|Justi[çc]a\s+Federal)[\s.)]*)+$",
     re.IGNORECASE,
 )
 
 
 def limpar(texto: str) -> str:
-    anterior = None
-    while anterior != texto:
-        anterior, texto = texto, RE_MARCAS.sub("", texto)
-    texto = texto.strip(" ,.-;")
+    texto = RE_MARCAS.sub("", texto).strip(" ,.-;")
     if texto.count("(") > texto.count(")"):
         texto += ")"
     return texto
@@ -272,26 +269,12 @@ def setup():
             csv.DictWriter(f, fieldnames=CSV_COLUMNS).writeheader()
 
 
-def load_already_downloaded() -> set:
-    """IDs já baixados (status sucesso/ja_existia) no CSV."""
-    baixados = set()
-    if CSV_PATH.exists():
-        with open(CSV_PATH, "r", encoding="utf-8-sig") as f:
-            for row in csv.DictReader(f):
-                if row.get("status_download") in ("sucesso", "ja_existia"):
-                    baixados.add(row["id"])
-    return baixados
-
-
-def load_sem_pdf() -> set[str]:
-    """IDs já registrados como sem_pdf (para não repetir a linha a cada execução)."""
-    ids = set()
-    if CSV_PATH.exists():
-        with open(CSV_PATH, "r", encoding="utf-8-sig", newline="") as f:
-            for row in csv.DictReader(f):
-                if row.get("status_download") == "sem_pdf":
-                    ids.add(row["id"])
-    return ids
+def load_already_downloaded() -> dict[str, str]:
+    """Último status registrado de cada id no CSV (para retomada)."""
+    if not CSV_PATH.exists():
+        return {}
+    with open(CSV_PATH, "r", encoding="utf-8-sig", newline="") as f:
+        return {row["id"]: row["status_download"] for row in csv.DictReader(f)}
 
 
 def append_csv(entry: dict):
@@ -310,8 +293,7 @@ def main():
     args = parser.parse_args()
 
     setup()
-    baixados = load_already_downloaded()
-    sem_pdf = load_sem_pdf()
+    status_anterior = load_already_downloaded()
 
     session = requests.Session()
     session.headers.update({"User-Agent": USER_AGENT})
@@ -323,11 +305,12 @@ def main():
     if args.limite:
         entradas = entradas[: args.limite]
 
-    totals = {"sucesso": 0, "ja_existia": 0, "erro": 0, "sem_pdf": 0}
+    totals = {"sucesso": 0, "ja_existia": 0, "erro": 0, "sem_pdf": 0, "pulado": 0}
     for i, entry in enumerate(entradas, 1):
         rotulo = f"[{i}/{len(entradas)}] NT {entry['numero_parecer']} ({entry['id']})"
-        if entry["id"] in baixados:
-            totals["ja_existia"] += 1
+        anterior = status_anterior.get(entry["id"])
+        if anterior in ("sucesso", "ja_existia"):
+            totals["pulado"] += 1
             log.info(f"  {rotulo} — já processado")
             continue
 
@@ -340,18 +323,20 @@ def main():
         if status in ("sucesso", "ja_existia"):
             entry["caminho_local"] = filepath.as_posix()
         totals[status] += 1
-        if not (status == "sem_pdf" and entry["id"] in sem_pdf):
+        # Repetir erro/sem_pdf de execuções anteriores não acrescenta linha
+        if status != anterior:
             append_csv(entry)
         log.info(f"  {rotulo} — {status}")
 
-        if status not in ("ja_existia", "sem_pdf"):
+        if status in ("sucesso", "erro"):
             time.sleep(DELAY)
 
     log.info("=" * 60)
     log.info("CONCLUÍDO!")
     log.info(
         f"  Baixados: {totals['sucesso']} | Já existiam: {totals['ja_existia']} | "
-        f"Erros: {totals['erro']} | Sem PDF: {totals['sem_pdf']}"
+        f"Pulados (CSV): {totals['pulado']} | Erros: {totals['erro']} | "
+        f"Sem PDF: {totals['sem_pdf']}"
     )
     log.info(f"  Total processado: {sum(totals.values())}")
     log.info(f"  PDFs em: {PDF_DIR.resolve()}")

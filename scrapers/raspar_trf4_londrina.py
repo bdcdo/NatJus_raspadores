@@ -11,15 +11,13 @@ Uso: uv run python scrapers/raspar_trf4_londrina.py [--limite N]
 
 import argparse
 import csv
-import hashlib
 import logging
 import re
 import time
 import unicodedata
-from collections import Counter
 from itertools import product
 from pathlib import Path
-from urllib.parse import quote, urljoin, urlsplit, urlunsplit
+from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
 
 import requests
 from bs4 import BeautifulSoup
@@ -53,7 +51,8 @@ CSV_COLUMNS = [
 # Alguns nomes de arquivo foram gravados com acentos decompostos (letra +
 # diacrítico combinante, NFD). Como esses diacríticos não existem em
 # ISO-8859-1, a página os troca por "?". Para recuperar a URL real, testamos
-# os diacríticos mais comuns no português no lugar de cada "?".
+# os diacríticos mais comuns no português no lugar de cada "?" (que na URL
+# montada por build_pdf_url aparece como "%3F").
 DIACRITICOS = ["\u0301", "\u0302", "\u0303", "\u0300", "\u0327"]
 MAX_INTERROGACOES = 3
 
@@ -69,7 +68,6 @@ log = logging.getLogger(__name__)
 
 
 def fetch_with_retry(session: requests.Session, url: str) -> requests.Response:
-    """Fetch com retry e backoff exponencial."""
     for attempt in range(1, MAX_RETRIES + 1):
         try:
             resp = session.get(url, timeout=TIMEOUT)
@@ -95,39 +93,71 @@ def build_pdf_url(href: str) -> str:
 
 
 def slugify(text: str) -> str:
-    """Converte texto em identificador ASCII seguro para nome de arquivo."""
     text = unicodedata.normalize("NFKD", text)
     text = text.encode("ascii", "ignore").decode("ascii")
     text = re.sub(r"[^A-Za-z0-9]+", "_", text).strip("_")
     return text.lower()
 
 
-def resolve_interrogacoes(
-    session: requests.Session, href: str, titulo: str
-) -> tuple[str, str] | None:
-    """Acha a URL real de um href com "?" no lugar de diacríticos combinantes.
+def id_do_upload(url_pdf: str) -> str:
+    """Id a partir da pasta AAAA/MM do upload e do nome do arquivo.
 
-    Retorna (url_pdf, titulo_corrigido) ou None se nenhuma combinação existir.
+    ".../upload/jfpr/2020/05/NT-01-Exemplo.pdf" -> "2020-05-nt_01_exemplo". O "?"
+    sai antes do slug, para o id não depender da correção da URL.
     """
-    n = href.count("?")
+    caminho = unquote(urlsplit(url_pdf).path).replace("?", "").split("/upload/", 1)[-1]
+    partes = caminho.rsplit(".", 1)[0].split("/")[1:]  # sem a pasta do órgão (jfpr)
+    return "-".join(slugify(p) for p in partes)
+
+
+def tecnologia_de(titulo: str) -> str:
+    return re.sub(r"[_\s]+", " ", titulo).strip()
+
+
+def baixar_se_pdf(session: requests.Session, url: str, filepath: Path) -> bool:
+    """Uma tentativa de GET; grava o arquivo só se a resposta começar com %PDF."""
+    tmp_path = filepath.with_suffix(".tmp")
+    try:
+        with session.get(url, timeout=TIMEOUT, stream=True) as resp:
+            if resp.status_code != 200:
+                return False
+            chunks = resp.iter_content(chunk_size=8192)
+            primeiro = next(chunks, b"")
+            if not primeiro.startswith(b"%PDF"):
+                return False
+            with open(tmp_path, "wb") as f:
+                f.write(primeiro)
+                for chunk in chunks:
+                    f.write(chunk)
+    except requests.RequestException:
+        tmp_path.unlink(missing_ok=True)
+        return False
+    tmp_path.rename(filepath)
+    return True
+
+
+def resolve_interrogacoes(
+    session: requests.Session, url_pdf: str, titulo: str, filepath: Path
+) -> tuple[str, str] | None:
+    """Acha a URL real de um PDF com "?" no lugar de diacríticos combinantes.
+
+    Testa as combinações com GET e já grava em `filepath` o PDF da que der
+    certo. Retorna (url_pdf, titulo_corrigido) ou None se nenhuma existir.
+    """
+    n = url_pdf.count("%3F")
     if n > MAX_INTERROGACOES:
         return None
     for combo in product(DIACRITICOS, repeat=n):
-        candidato = href
+        candidato = url_pdf
         for d in combo:
-            candidato = candidato.replace("?", d, 1)
-        url = build_pdf_url(candidato)
-        try:
-            resp = session.head(url, timeout=TIMEOUT, allow_redirects=True)
-            ok = resp.status_code == 200
-        except requests.RequestException:
-            ok = False
+            candidato = candidato.replace("%3F", quote(d), 1)
+        achou = baixar_se_pdf(session, candidato, filepath)
         time.sleep(DELAY)
-        if ok:
+        if achou:
             if titulo.count("?") == n:
                 for d in combo:
                     titulo = titulo.replace("?", d, 1)
-            return url, unicodedata.normalize("NFC", titulo)
+            return candidato, unicodedata.normalize("NFC", titulo)
     return None
 
 
@@ -151,34 +181,25 @@ def parse_lista(session: requests.Session) -> list[dict]:
 
         href = a["href"].strip()
         stem = href.rsplit("/", 1)[-1][: -len(".pdf")]
-        # Remove o "?" antes do slug para o id não depender da correção da URL
-        item_id = slugify(stem.replace("?", ""))
 
         titulo = a.get_text(strip=True) or stem
+        url_pdf = build_pdf_url(href)
         m_nt = re.match(r"NT\s*0*(\d+)", stem, re.IGNORECASE)
         m_data = re.search(r"upload/[^/]+/(\d{4})/(\d{2})/", href)
 
         entries.append(
             {
-                "id": item_id,
+                "id": id_do_upload(url_pdf),
                 "numero_nota": m_nt.group(1) if m_nt else "",
                 "titulo": titulo,
-                "tecnologia": re.sub(r"[_\s]+", " ", titulo).strip(),
+                "tecnologia": tecnologia_de(titulo),
                 "ano_mes_upload": f"{m_data.group(1)}-{m_data.group(2)}" if m_data else "",
                 "url_origem": LISTA_URL,
-                "url_pdf": build_pdf_url(href),
+                "url_pdf": url_pdf,
                 "caminho_local": "",
                 "status_download": "",
-                "_href": href,
             }
         )
-
-    # Nomes de arquivo que dão o mesmo slug: todos ganham sufixo derivado da
-    # URL, para o id não depender da ordem dos links na página
-    contagem = Counter(e["id"] for e in entries)
-    for e in entries:
-        if contagem[e["id"]] > 1:
-            e["id"] += "_" + hashlib.sha1(e["_href"].encode()).hexdigest()[:8]
 
     log.info(f"  {len(entries)} notas técnicas encontradas")
     return entries
@@ -187,12 +208,17 @@ def parse_lista(session: requests.Session) -> list[dict]:
 # --- Download ---
 
 
-def download_pdf(session: requests.Session, url: str, filepath: Path) -> str:
-    """Baixa um PDF com retries. Retorna status: sucesso/erro/ja_existia."""
+def pdf_local_valido(filepath: Path) -> bool:
     if filepath.exists() and filepath.stat().st_size > 0:
         with open(filepath, "rb") as f:
-            if f.read(4) == b"%PDF":
-                return "ja_existia"
+            return f.read(4) == b"%PDF"
+    return False
+
+
+def download_pdf(session: requests.Session, url: str, filepath: Path) -> str:
+    """Baixa um PDF com retries. Retorna status: sucesso/erro/ja_existia."""
+    if pdf_local_valido(filepath):
+        return "ja_existia"
 
     tmp_path = filepath.with_suffix(".tmp")
 
@@ -229,28 +255,23 @@ def download_pdf(session: requests.Session, url: str, filepath: Path) -> str:
 
 
 def setup():
-    """Cria diretórios de saída e o CSV com cabeçalho, se não existir."""
     PDF_DIR.mkdir(parents=True, exist_ok=True)
     if not CSV_PATH.exists():
         with open(CSV_PATH, "w", encoding="utf-8-sig", newline="") as f:
             csv.DictWriter(f, fieldnames=CSV_COLUMNS).writeheader()
 
 
-def load_already_downloaded() -> set[str]:
-    """IDs já processados com sucesso (para retomada)."""
-    done = set()
-    if CSV_PATH.exists():
-        with open(CSV_PATH, "r", encoding="utf-8-sig", newline="") as f:
-            for row in csv.DictReader(f):
-                if row.get("status_download") in ("sucesso", "ja_existia"):
-                    done.add(row["id"])
-    return done
+def load_already_downloaded() -> dict[str, str]:
+    """Último status registrado de cada id no CSV (para retomada)."""
+    if not CSV_PATH.exists():
+        return {}
+    with open(CSV_PATH, "r", encoding="utf-8-sig", newline="") as f:
+        return {row["id"]: row["status_download"] for row in csv.DictReader(f)}
 
 
 def append_csv(entry: dict):
-    """Adiciona uma linha ao CSV."""
     with open(CSV_PATH, "a", encoding="utf-8-sig", newline="") as f:
-        csv.DictWriter(f, fieldnames=CSV_COLUMNS, extrasaction="ignore").writerow(entry)
+        csv.DictWriter(f, fieldnames=CSV_COLUMNS).writerow(entry)
 
 
 # --- Main ---
@@ -262,8 +283,8 @@ def main():
     args = parser.parse_args()
 
     setup()
-    done = load_already_downloaded()
-    log.info(f"{len(done)} itens já processados no CSV")
+    status_anterior = load_already_downloaded()
+    log.info(f"{len(status_anterior)} itens já registrados no CSV")
 
     session = requests.Session()
     session.headers.update({"User-Agent": USER_AGENT})
@@ -277,29 +298,35 @@ def main():
     total = len(entries)
 
     for i, entry in enumerate(entries, 1):
-        if entry["id"] in done:
+        anterior = status_anterior.get(entry["id"])
+        if anterior in ("sucesso", "ja_existia"):
             totals["pulado"] += 1
             log.info(f"  [{i}/{total}] {entry['id']} — já processado")
             continue
 
         filepath = PDF_DIR / f"{entry['id']}.pdf"
-        status = None
-        if "?" in entry["_href"]:
-            resolvido = resolve_interrogacoes(session, entry["_href"], entry["titulo"])
+        if pdf_local_valido(filepath):
+            status = "ja_existia"
+        elif "%3F" in entry["url_pdf"]:
+            resolvido = resolve_interrogacoes(
+                session, entry["url_pdf"], entry["titulo"], filepath
+            )
             if resolvido:
                 entry["url_pdf"], entry["titulo"] = resolvido
-                entry["tecnologia"] = re.sub(r"[_\s]+", " ", entry["titulo"]).strip()
+                entry["tecnologia"] = tecnologia_de(entry["titulo"])
+                status = "sucesso"
             else:
-                log.warning(f"  Não foi possível recuperar a URL de {entry['_href']}")
+                log.warning(f"  Não foi possível recuperar a URL de {entry['url_pdf']}")
                 status = "erro"
-        if status is None:
+        else:
             status = download_pdf(session, entry["url_pdf"], filepath)
         entry["status_download"] = status
         if status in ("sucesso", "ja_existia"):
             entry["caminho_local"] = filepath.as_posix()
         totals[status] += 1
-
-        append_csv(entry)
+        # Repetir o erro de execuções anteriores não acrescenta linha
+        if status != anterior:
+            append_csv(entry)
         log.info(f"  [{i}/{total}] {entry['id']} — {status}")
 
         if status != "ja_existia":

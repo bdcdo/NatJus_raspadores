@@ -26,9 +26,9 @@ import json
 import logging
 import re
 import time
-from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import requests
 
@@ -54,6 +54,9 @@ PAGE_SIZE = 500
 MAX_ERROS_SEGUIDOS = 20
 USER_AGENT = "NatJus-TRF3-Scraper/1.0 (pesquisa academica)"
 
+# Coluna de Tabela_Geral com o nº do processo (sic), usada para casar as notas
+# complementares cujo ID não existe na Tabela_Geral
+COL_PROCESSO_GERAL = "Nº do Prcesso"
 # Colunas de Tabela_Geral -> nome no CSV. "Dose - Frasco - Forma " na prática
 # guarda quem elaborou a nota (NatJus TJSP, E-Natjus, AC Camargo...).
 COLUNAS_GERAL = {
@@ -76,7 +79,6 @@ COLUNAS_GERAL = {
     "Data Envio Complementação": "data_envio_complementacao",
     "Data NT TJ": "data_nt_tj",
     "Vara": "vara",
-    "Nº do Prcesso": "numero_processo_geral",
     "Processo SEI": "processo_sei",
     "Notas Complemetares": "obs_notas_complementares",
 }
@@ -135,13 +137,14 @@ log = logging.getLogger(__name__)
 
 def resource_key() -> str:
     """Extrai a chave pública (`k`) do parâmetro `r` da URL do painel."""
-    r = PAINEL_URL.split("r=", 1)[1]
-    r += "=" * (-len(r) % 4)
-    return json.loads(base64.b64decode(r))["k"]
+    r = parse_qs(urlsplit(PAINEL_URL).query)["r"][0]
+    return json.loads(base64.b64decode(r + "=" * (-len(r) % 4)))["k"]
+
+
+RESOURCE_KEY = resource_key()
 
 
 def request_with_retry(session, method, url, **kwargs) -> requests.Response:
-    """Requisição com retry e backoff exponencial."""
     for attempt in range(1, MAX_RETRIES + 1):
         try:
             resp = session.request(method, url, timeout=TIMEOUT, **kwargs)
@@ -157,10 +160,10 @@ def request_with_retry(session, method, url, **kwargs) -> requests.Response:
 def get_model_info(session: requests.Session) -> dict:
     """Descobre modelId, datasetId e reportId do relatório publicado."""
     url = (
-        f"{CLUSTER_URL}/public/reports/{resource_key()}/modelsAndExploration"
+        f"{CLUSTER_URL}/public/reports/{RESOURCE_KEY}/modelsAndExploration"
         "?preferReadOnlySession=true"
     )
-    headers = {"X-PowerBI-ResourceKey": resource_key()}
+    headers = {"X-PowerBI-ResourceKey": RESOURCE_KEY}
     data = request_with_retry(session, "GET", url, headers=headers).json()
     model = data["models"][0]
     info = {
@@ -261,7 +264,7 @@ def decode_dsr(data: dict) -> tuple[list[list], list | None, bool]:
 def fetch_table(session, info, entity: str, props: list[str], key: str) -> list[dict]:
     """Baixa todas as linhas de uma tabela, paginando com RestartTokens."""
     api = f"{CLUSTER_URL}/public/reports/querydata?synchronous=true"
-    headers = {"X-PowerBI-ResourceKey": resource_key()}
+    headers = {"X-PowerBI-ResourceKey": RESOURCE_KEY}
     rows_by_key: dict = {}
     restart = None
     while True:
@@ -331,7 +334,8 @@ def build_items(session: requests.Session) -> list[dict]:
 
     log.info("Consultando tabelas do painel...")
     geral = fetch_table(
-        session, info, "Tabela_Geral", ["PROCESSO", *COLUNAS_GERAL], "PROCESSO"
+        session, info, "Tabela_Geral",
+        ["PROCESSO", COL_PROCESSO_GERAL, *COLUNAS_GERAL], "PROCESSO",
     )
     notas = fetch_table(
         session, info, "Tabela_URLs",
@@ -345,12 +349,12 @@ def build_items(session: requests.Session) -> list[dict]:
     geral_por_id = {g["PROCESSO"]: g for g in geral}
     geral_por_processo = {}
     for g in geral:
-        geral_por_processo.setdefault(clean(g["Nº do Prcesso"]), g)
+        geral_por_processo.setdefault(clean(g[COL_PROCESSO_GERAL]), g)
 
     def metadados(id_painel, processo) -> dict:
         g = geral_por_id.get(id_painel)
         # Algumas complementares têm ID que não existe na Tabela_Geral; cai no nº do processo
-        if g is None or clean(g["Nº do Prcesso"]) != processo:
+        if g is None or clean(g[COL_PROCESSO_GERAL]) != processo:
             g = geral_por_processo.get(processo, g)
         if g is None:
             return {}
@@ -358,43 +362,40 @@ def build_items(session: requests.Session) -> list[dict]:
         for orig, dest in COLUNAS_GERAL.items():
             v = g.get(orig)
             meta[dest] = ms_to_date(v) if dest in COLUNAS_DATA_GERAL else clean(v)
-        meta.pop("numero_processo_geral")
         return meta
 
     items = []
     fontes = [
-        ("nota_tecnica", "nt", notas, "Data_Nota_Tecnica", "URLs"),
-        ("nota_complementar", "nc", complementares,
+        ("nota_tecnica", "Nota técnica", "nt", notas, "Data_Nota_Tecnica", "URLs"),
+        ("nota_complementar", "Nota complementar", "nc", complementares,
          "Data_Nota_Complementar", "URL_Nota_Complementar"),
     ]
-    for tipo, prefixo, linhas, col_data, col_url in fontes:
-        por_id = Counter(linha["ID"] for linha in linhas)
+    for tipo, rotulo, prefixo, linhas, col_data, col_url in fontes:
         for linha in sorted(linhas, key=lambda r: (r["ID"], clean(r[col_url]))):
             id_painel = linha["ID"]
             processo = clean(linha["Processo"])
             url = clean(linha[col_url])
-            # Se um ID tiver mais de um PDF, todos ganham sufixo derivado da URL,
-            # para o id não mudar quando o painel incluir outro PDF no mesmo ID
+            # Um mesmo ID pode ter mais de um PDF; o sufixo derivado da URL deixa
+            # o id único e estável mesmo quando o painel inclui outro PDF no ID
             item_id = f"{prefixo}-{id_painel}"
-            if por_id[id_painel] > 1:
+            if url:
                 item_id += "-" + hashlib.sha1(url.encode()).hexdigest()[:8]
             data = ms_to_date(linha[col_data])
             item = {c: "" for c in CSV_COLUMNS}
             item.update(metadados(id_painel, processo))
-            rotulo = "Nota técnica" if tipo == "nota_tecnica" else "Nota complementar"
             assunto = " - ".join(x for x in (item["tecnologia"], item["doenca"]) if x)
             item.update({
                 "id": item_id,
                 "tipo_documento": tipo,
                 "titulo": f"{rotulo}: {assunto}" if assunto else (
-                    url.rsplit("/", 1)[-1] if url else rotulo
+                    url.rsplit("/", 1)[-1] or rotulo
                 ),
                 "url_pdf": url,
                 "id_painel": str(id_painel),
                 "numero_processo": processo,
                 "data_emissao": data,
                 "ano": data[:4],
-                "numero_parecer": extract_numero(url) if url else "",
+                "numero_parecer": extract_numero(url),
                 "url_origem": PAINEL_URL,
             })
             items.append(item)
@@ -445,37 +446,17 @@ def setup():
             csv.DictWriter(f, fieldnames=CSV_COLUMNS).writeheader()
 
 
-def load_ids_by_status(*statuses: str) -> set[str]:
-    """IDs com linha no CSV em algum dos status indicados."""
-    ids = set()
-    if CSV_PATH.exists():
-        with open(CSV_PATH, "r", encoding="utf-8-sig") as f:
-            for row in csv.DictReader(f):
-                if row["status_download"] in statuses:
-                    ids.add(row["id"])
-    return ids
-
-
-def load_already_downloaded() -> set[str]:
-    """IDs já baixados (sucesso/ja_existia) no CSV."""
-    return load_ids_by_status("sucesso", "ja_existia")
+def load_already_downloaded() -> dict[str, str]:
+    """Último status registrado de cada id no CSV (para retomada)."""
+    if not CSV_PATH.exists():
+        return {}
+    with open(CSV_PATH, "r", encoding="utf-8-sig", newline="") as f:
+        return {row["id"]: row["status_download"] for row in csv.DictReader(f)}
 
 
 def append_csv(entry: dict):
     with open(CSV_PATH, "a", encoding="utf-8-sig", newline="") as f:
         csv.DictWriter(f, fieldnames=CSV_COLUMNS).writerow(entry)
-
-
-def compact_csv():
-    """Mantém só a última linha de cada id (reexecuções reanexam os que deram erro)."""
-    with open(CSV_PATH, "r", encoding="utf-8-sig") as f:
-        rows = {row["id"]: row for row in csv.DictReader(f)}
-    tmp = CSV_PATH.with_suffix(".tmp")
-    with open(tmp, "w", encoding="utf-8-sig", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=CSV_COLUMNS)
-        writer.writeheader()
-        writer.writerows(rows.values())
-    tmp.rename(CSV_PATH)
 
 
 # --- Main ---
@@ -487,8 +468,7 @@ def main():
     args = parser.parse_args()
 
     setup()
-    done = load_already_downloaded()
-    sem_pdf = load_ids_by_status("sem_pdf")
+    status_anterior = load_already_downloaded()
 
     session = requests.Session()
     session.headers.update({"User-Agent": USER_AGENT})
@@ -504,30 +484,32 @@ def main():
     if args.limite:
         items = items[: args.limite]
 
-    totals = {"sucesso": 0, "ja_existia": 0, "erro": 0, "sem_pdf": 0}
+    totals = {"sucesso": 0, "ja_existia": 0, "erro": 0, "sem_pdf": 0, "pulado": 0}
     erros_seguidos = 0
     for i, item in enumerate(items, 1):
-        ja_baixado = item["id"] in done
-        if ja_baixado or (item["id"] in sem_pdf and not item["url_pdf"]):
-            totals["ja_existia" if ja_baixado else "sem_pdf"] += 1
+        anterior = status_anterior.get(item["id"])
+        if anterior in ("sucesso", "ja_existia"):
+            totals["pulado"] += 1
             log.info(f"  [{i}/{len(items)}] {item['id']} — já processado")
             continue
 
         if not item["url_pdf"]:
-            item["status_download"] = "sem_pdf"
+            status = "sem_pdf"
         else:
             filepath = PDF_DIR / f"{safe_name(item['id'])}.pdf"
             status = download_pdf(session, item["url_pdf"], filepath)
-            item["status_download"] = status
             if status in ("sucesso", "ja_existia"):
                 item["caminho_local"] = filepath.as_posix()
             if status != "ja_existia":
                 time.sleep(DELAY)
-        totals[item["status_download"]] += 1
-        append_csv(item)
-        log.info(f"  [{i}/{len(items)}] {item['id']} — {item['status_download']}")
+        item["status_download"] = status
+        totals[status] += 1
+        # Repetir erro/sem_pdf de execuções anteriores não acrescenta linha
+        if status != anterior:
+            append_csv(item)
+        log.info(f"  [{i}/{len(items)}] {item['id']} — {status}")
 
-        erros_seguidos = erros_seguidos + 1 if item["status_download"] == "erro" else 0
+        erros_seguidos = erros_seguidos + 1 if status == "erro" else 0
         if erros_seguidos >= MAX_ERROS_SEGUIDOS:
             log.error(
                 f"{erros_seguidos} erros seguidos; www.trf3.jus.br parece fora do ar. "
@@ -535,13 +517,12 @@ def main():
             )
             break
 
-    compact_csv()
-
     log.info("=" * 60)
     log.info("CONCLUÍDO!")
     log.info(
         f"  Baixados: {totals['sucesso']} | Já existiam: {totals['ja_existia']} | "
-        f"Sem PDF: {totals['sem_pdf']} | Erros: {totals['erro']}"
+        f"Pulados (CSV): {totals['pulado']} | Sem PDF: {totals['sem_pdf']} | "
+        f"Erros: {totals['erro']}"
     )
     log.info(f"  PDFs em: {PDF_DIR.resolve()}")
     log.info(f"  CSV em: {CSV_PATH.resolve()}")

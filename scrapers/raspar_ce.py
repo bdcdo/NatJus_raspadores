@@ -67,26 +67,12 @@ def setup():
             csv.DictWriter(f, fieldnames=CSV_COLUMNS).writeheader()
 
 
-def load_already_downloaded() -> set[str]:
-    """IDs já processados com sucesso (sucesso/ja_existia) no CSV."""
-    done = set()
-    if CSV_PATH.exists():
-        with open(CSV_PATH, "r", encoding="utf-8-sig") as f:
-            for row in csv.DictReader(f):
-                if row.get("status_download") in ("sucesso", "ja_existia"):
-                    done.add(row["id"])
-    return done
-
-
-def load_sem_pdf() -> set[str]:
-    """IDs já registrados como sem_pdf (para não repetir a linha a cada execução)."""
-    ids = set()
-    if CSV_PATH.exists():
-        with open(CSV_PATH, "r", encoding="utf-8-sig", newline="") as f:
-            for row in csv.DictReader(f):
-                if row.get("status_download") == "sem_pdf":
-                    ids.add(row["id"])
-    return ids
+def load_already_downloaded() -> dict[str, str]:
+    """Último status registrado de cada id no CSV (para retomada)."""
+    if not CSV_PATH.exists():
+        return {}
+    with open(CSV_PATH, "r", encoding="utf-8-sig", newline="") as f:
+        return {row["id"]: row["status_download"] for row in csv.DictReader(f)}
 
 
 def append_csv(entry: dict):
@@ -129,12 +115,10 @@ def list_items(session: requests.Session, limite: int | None) -> list[dict]:
     items: list[dict] = []
     seen: set[int] = set()
     start = 0
-    total = None
-    while total is None or start < total:
-        page = fetch_page(session, start, PAGE_SIZE)
-        if total is None:
-            total = int(page.get("recordsFiltered") or page.get("recordsTotal") or 0)
-            log.info(f"Acervo informado pelo site: {total} notas técnicas")
+    page = fetch_page(session, start, PAGE_SIZE)
+    total = int(page.get("recordsFiltered") or page.get("recordsTotal") or 0)
+    log.info(f"Acervo informado pelo site: {total} notas técnicas")
+    while True:
         data = page.get("data") or []
         if not data:
             break
@@ -147,16 +131,17 @@ def list_items(session: requests.Session, limite: int | None) -> list[dict]:
             items.append(item)
         log.info(f"  Listagem: {len(items)}/{total}")
         start += len(data)
-        if limite and len(items) >= limite:
+        if start >= total or (limite and len(items) >= limite):
             break
         time.sleep(DELAY)
-    if total is not None and not limite and len(items) != total:
+        page = fetch_page(session, start, PAGE_SIZE)
+    if not limite and len(items) != total:
         log.warning(f"Listagem trouxe {len(items)} itens, site informa {total}")
     return items[:limite] if limite else items
 
 
 def normalize_pdf_url(url: str) -> str:
-    url = (url or "").strip()
+    url = url.strip()
     if url.startswith("http://"):
         url = "https://" + url[len("http://"):]
     return url
@@ -244,10 +229,9 @@ def main():
     args = parser.parse_args()
 
     setup()
-    done = load_already_downloaded()
-    sem_pdf = load_sem_pdf()
-    if done:
-        log.info(f"Retomada: {len(done)} itens já processados no CSV")
+    status_anterior = load_already_downloaded()
+    if status_anterior:
+        log.info(f"Retomada: {len(status_anterior)} itens já registrados no CSV")
 
     session = requests.Session()
     session.headers.update({
@@ -264,30 +248,28 @@ def main():
     for i, item in enumerate(items, 1):
         entry = build_entry(item)
         item_id = entry["id"]
+        anterior = status_anterior.get(item_id)
 
-        if item_id in done:
+        if anterior in ("sucesso", "ja_existia"):
             totals["pulado"] += 1
             log.info(f"  [{i}/{n}] {item_id} — já processado")
             continue
 
-        if not entry["url_pdf"]:
-            entry["status_download"] = "sem_pdf"
-            totals["sem_pdf"] += 1
-            if item_id not in sem_pdf:
-                append_csv(entry)
-            log.info(f"  [{i}/{n}] {item_id} — sem_pdf")
-            continue
-
         filepath = PDF_DIR / f"{item_id}.pdf"
-        status = download_pdf(session, entry["url_pdf"], filepath)
+        if entry["url_pdf"]:
+            status = download_pdf(session, entry["url_pdf"], filepath)
+        else:
+            status = "sem_pdf"
         entry["status_download"] = status
         if status in ("sucesso", "ja_existia"):
             entry["caminho_local"] = filepath.as_posix()
         totals[status] += 1
-        append_csv(entry)
+        # Repetir erro/sem_pdf de execuções anteriores não acrescenta linha
+        if status != anterior:
+            append_csv(entry)
         log.info(f"  [{i}/{n}] {item_id} — {status}")
 
-        if status != "ja_existia":
+        if status in ("sucesso", "erro"):
             time.sleep(DELAY)
 
     log.info("=" * 60)

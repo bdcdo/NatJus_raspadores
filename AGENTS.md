@@ -22,7 +22,7 @@ Todo raspador deve implementar estas funções com estes nomes:
 | Função | Responsabilidade |
 |--------|-----------------|
 | `setup()` | Cria diretórios de output (`PDF_DIR.mkdir(parents=True, exist_ok=True)`) |
-| `load_already_downloaded()` | Carrega IDs já processados do CSV para resume. Retorna `set` |
+| `load_already_downloaded()` | Lê o CSV uma vez para resume. Retorna `dict` id → último status registrado (a última linha de cada id vale). Os raspadores mais antigos (`raspar_rj/sp/mg/df`) ainda usam a forma com `set` de IDs, o que também serve |
 | `download_pdf(session, url, filepath)` | Baixa PDF com retry, valida magic bytes, retorna status |
 | `append_csv(entry)` | Adiciona uma linha ao CSV incrementalmente |
 | `main()` | Orquestra o scraping (setup, resume, coleta, download) |
