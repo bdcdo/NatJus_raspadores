@@ -13,6 +13,7 @@ Uso: uv run python scrapers/raspar_ce.py [--limite N]
 """
 
 import argparse
+import html
 import csv
 import logging
 import re
@@ -158,7 +159,7 @@ def extract_tecnologia(titulo: str) -> str:
 
 
 def build_entry(item: dict) -> dict:
-    titulo = re.sub(r"\s+", " ", item.get("post_title") or "").strip()
+    titulo = re.sub(r"\s+", " ", html.unescape(item.get("post_title") or "")).strip()
     url_pdf = normalize_pdf_url(item.get("reply_file") or "")
     # Ano/mês da pasta de upload do WordPress (data de publicação no portal,
     # não necessariamente a data de emissão da nota)
