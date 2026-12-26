@@ -126,4 +126,4 @@ Consulte o [`AGENTS.md`](AGENTS.md) para as convenções de padronização — n
 
 ## Licença
 
-O código é distribuído sob a [licença MIT](LICENSE). Os raspadores de MG e DFT partiram dos repositórios da Mariana Püschel, também sob MIT. Os de CE, RN, RR, TRF3 e TRF4 (Curitiba, Londrina e Telessaúde) foram reescritos a partir dos raspadores que ela levantou para essas bases.
+O código é distribuído sob a [licença MIT](LICENSE). Os raspadores de MG e DFT partiram dos repositórios da Mariana Püschel, também sob MIT. Os de RN, RR, TRF3 e TRF4 (Curitiba, Londrina e Telessaúde) foram reescritos a partir dos raspadores que ela levantou para essas bases.

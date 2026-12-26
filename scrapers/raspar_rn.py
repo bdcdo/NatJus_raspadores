@@ -96,22 +96,28 @@ def extrair_data(texto: str) -> str:
     """Data de emissão (AAAA-MM-DD) a partir do texto integral da nota.
 
     Notas do formulário novo trazem "Data de conclusão: dd/mm/aaaa"; as antigas
-    terminam com "Natal, 5 de março de 2017". Sem nenhum dos dois, fica vazio.
+    terminam com o local e a data ("Natal, 5 de março de 2017", "Natal(RN),
+    11 de junho de 2015", "Natal, 07/03/2018") ou só com a assinatura
+    eletrônica ("Data e hora da assinatura: dd/mm/aaaa"). Sem nenhum, fica vazio.
     """
     t = limpar(texto)
     m = re.search(r"Data de conclus[ãa]o:\s*(\d{2})/(\d{2})/(\d{4})", t)
     if m:
         return f"{m.group(3)}-{m.group(2)}-{m.group(1)}"
     datas = re.findall(
-        r"Natal\s*(?:/\s*RN)?\s*,\s*(\d{1,2})\s*º?\s+de\s+([a-zç]+)\s+de\s+(\d{4})",
+        r"Natal\s*(?:[/(-]?\s*RN\s*\)?)?\s*,?\s*(\d{1,2})\s*º?\s*"
+        r"(?:de\s+([a-zç]+)\s+de\s+|/\s*(\d{1,2})\s*/\s*)(\d{4})",
         t,
         re.IGNORECASE,
     )
     if datas:
-        dia, mes, ano = datas[-1]
-        num_mes = MESES.get(mes.lower())
-        if num_mes:
+        dia, mes_extenso, mes_num, ano = datas[-1]
+        num_mes = MESES.get(mes_extenso.lower()) if mes_extenso else int(mes_num)
+        if num_mes and 1 <= num_mes <= 12:
             return f"{ano}-{num_mes:02d}-{int(dia):02d}"
+    m = re.search(r"Data e hora da assinatura:\s*(\d{2})/(\d{2})/(\d{4})", t)
+    if m:
+        return f"{m.group(3)}-{m.group(2)}-{m.group(1)}"
     return ""
 
 
@@ -139,8 +145,11 @@ def get_json_with_retry(
     raise requests.RequestException(f"Falhou após {MAX_RETRIES} tentativas: {url}")
 
 
-def listar_notas(session: requests.Session) -> list[dict]:
-    """Percorre a API paginada e devolve os itens (com texto), ordenados por id."""
+def listar_notas(session: requests.Session, limite: int | None = None) -> list[dict]:
+    """Percorre a API paginada e devolve os itens (com texto), ordenados por id.
+
+    Com `limite`, para de paginar assim que juntar itens suficientes.
+    """
     headers = {"Authorization": f"Bearer {API_TOKEN}"}
     itens: dict[int, dict] = {}
     pagina = 0
@@ -162,14 +171,14 @@ def listar_notas(session: requests.Session) -> list[dict]:
             f"Página {pagina + 1}/{dados.get('totalPages')}: "
             f"{len(dados.get('content') or [])} itens (acumulado {len(itens)}/{total})"
         )
-        if dados.get("last", True):
+        if dados.get("last", True) or (limite and len(itens) >= limite):
             break
         pagina += 1
         time.sleep(DELAY)
 
     # A API não ordena os resultados; se a ordem mudar entre páginas, pode
     # faltar ou repetir item. Avisa para rodar de novo (a retomada cuida do resto).
-    if total is not None and len(itens) != total:
+    if not limite and total is not None and len(itens) != total:
         log.warning(f"API informou {total} itens, mas vieram {len(itens)} ids distintos")
     return [itens[k] for k in sorted(itens)]
 
@@ -292,7 +301,7 @@ def main():
     session = requests.Session()
     session.headers.update({"User-Agent": USER_AGENT})
 
-    itens = listar_notas(session)
+    itens = listar_notas(session, args.limite)
     log.info(f"Total na listagem: {len(itens)}")
     if args.limite:
         itens = itens[: args.limite]
@@ -303,7 +312,9 @@ def main():
     for i, item in enumerate(itens, 1):
         item_id = str(item["id"])
         anterior = status_anterior.get(item_id)
-        if anterior in ("sucesso", "ja_existia"):
+        filepath = PDF_DIR / f"jfrn_{item_id}.pdf"
+        # O CSV é versionado e os PDFs não: sem o arquivo, baixa de novo
+        if anterior in ("sucesso", "ja_existia") and filepath.exists():
             totals["pulado"] += 1
             log.info(f"  [{i}/{len(itens)}] {item_id} — já processado")
             continue
@@ -314,7 +325,6 @@ def main():
         if salvar_texto(texto, texto_path):
             entry["caminho_texto"] = texto_path.as_posix()
 
-        filepath = PDF_DIR / f"jfrn_{item_id}.pdf"
         if nao_pdf_seguidos < MAX_NAO_PDF_SEGUIDOS:
             status = download_pdf(session, entry["url_pdf"], filepath)
             if status != "ja_existia":
@@ -336,6 +346,7 @@ def main():
         # Repetir o erro de execuções anteriores não acrescenta linha
         if status != anterior:
             append_csv(entry)
+        status_anterior[item_id] = status
         log.info(f"  [{i}/{len(itens)}] {item_id} — {status}")
 
     log.info("=" * 60)

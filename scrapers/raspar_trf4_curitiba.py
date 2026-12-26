@@ -161,12 +161,17 @@ def parse_lista(session: requests.Session) -> list[dict]:
 # --- Download ---
 
 
-def download_pdf(session: requests.Session, url: str, filepath: Path) -> str:
-    """Baixa um PDF com retries. Retorna status: sucesso/erro/ja_existia."""
+def pdf_local_valido(filepath: Path) -> bool:
     if filepath.exists() and filepath.stat().st_size > 0:
         with open(filepath, "rb") as f:
-            if f.read(4) == b"%PDF":
-                return "ja_existia"
+            return f.read(4) == b"%PDF"
+    return False
+
+
+def download_pdf(session: requests.Session, url: str, filepath: Path) -> str:
+    """Baixa um PDF com retries. Retorna status: sucesso/erro/ja_existia."""
+    if pdf_local_valido(filepath):
+        return "ja_existia"
 
     tmp_path = filepath.with_suffix(".tmp")
 
@@ -247,12 +252,13 @@ def main():
 
     for i, entry in enumerate(entries, 1):
         anterior = status_anterior.get(entry["id"])
-        if anterior in ("sucesso", "ja_existia"):
+        filepath = PDF_DIR / f"{entry['id']}.pdf"
+        # O CSV é versionado e os PDFs não: sem o arquivo, baixa de novo
+        if anterior in ("sucesso", "ja_existia") and pdf_local_valido(filepath):
             totals["pulado"] += 1
             log.info(f"  [{i}/{total}] {entry['id']} — já processado")
             continue
 
-        filepath = PDF_DIR / f"{entry['id']}.pdf"
         status = download_pdf(session, entry["url_pdf"], filepath)
         entry["status_download"] = status
         if status in ("sucesso", "ja_existia"):
@@ -261,6 +267,7 @@ def main():
         # Repetir o erro de execuções anteriores não acrescenta linha
         if status != anterior:
             append_csv(entry)
+        status_anterior[entry["id"]] = status
         log.info(f"  [{i}/{total}] {entry['id']} — {status}")
 
         if status != "ja_existia":

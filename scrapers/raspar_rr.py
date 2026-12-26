@@ -34,6 +34,8 @@ CSV_PATH = OUTPUT_DIR / "metadados.csv"
 
 DELAY = 0.5
 MAX_RETRIES = 3
+# Interrompe a coleta após tantos erros seguidos (site fora do ar ou bloqueio)
+MAX_ERROS_SEGUIDOS = 20
 TIMEOUT = 30
 USER_AGENT = "NatJus-RR-Scraper/1.0 (pesquisa academica)"
 
@@ -226,12 +228,17 @@ def pdf_path(item_id: str) -> Path:
 # --- Download ---
 
 
-def download_pdf(session: requests.Session, url: str, filepath: Path) -> str:
-    """Baixa um PDF com retries. Retorna status: sucesso/erro/ja_existia."""
+def pdf_local_valido(filepath: Path) -> bool:
     if filepath.exists() and filepath.stat().st_size > 0:
         with open(filepath, "rb") as f:
-            if f.read(4) == b"%PDF":
-                return "ja_existia"
+            return f.read(4) == b"%PDF"
+    return False
+
+
+def download_pdf(session: requests.Session, url: str, filepath: Path) -> str:
+    """Baixa um PDF com retries. Retorna status: sucesso/erro/ja_existia."""
+    if pdf_local_valido(filepath):
+        return "ja_existia"
 
     tmp_path = filepath.with_suffix(".tmp")
     for attempt in range(1, MAX_RETRIES + 1):
@@ -306,15 +313,17 @@ def main():
         entradas = entradas[: args.limite]
 
     totals = {"sucesso": 0, "ja_existia": 0, "erro": 0, "sem_pdf": 0, "pulado": 0}
+    erros_seguidos = 0
     for i, entry in enumerate(entradas, 1):
         rotulo = f"[{i}/{len(entradas)}] NT {entry['numero_parecer']} ({entry['id']})"
         anterior = status_anterior.get(entry["id"])
-        if anterior in ("sucesso", "ja_existia"):
+        filepath = pdf_path(entry["id"])
+        # O CSV é versionado e os PDFs não: sem o arquivo, baixa de novo
+        if anterior in ("sucesso", "ja_existia") and pdf_local_valido(filepath):
             totals["pulado"] += 1
             log.info(f"  {rotulo} — já processado")
             continue
 
-        filepath = pdf_path(entry["id"])
         if entry["url_pdf"]:
             status = download_pdf(session, entry["url_pdf"], filepath)
         else:
@@ -326,10 +335,19 @@ def main():
         # Repetir erro/sem_pdf de execuções anteriores não acrescenta linha
         if status != anterior:
             append_csv(entry)
+        status_anterior[entry["id"]] = status
         log.info(f"  {rotulo} — {status}")
 
         if status in ("sucesso", "erro"):
             time.sleep(DELAY)
+
+        erros_seguidos = erros_seguidos + 1 if status == "erro" else 0
+        if erros_seguidos >= MAX_ERROS_SEGUIDOS:
+            log.error(
+                f"{erros_seguidos} erros seguidos; o portal do TJRR parece fora do ar. "
+                "Interrompendo (rode de novo depois para retomar)."
+            )
+            break
 
     log.info("=" * 60)
     log.info("CONCLUÍDO!")

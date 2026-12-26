@@ -299,12 +299,13 @@ def main():
 
     for i, entry in enumerate(entries, 1):
         anterior = status_anterior.get(entry["id"])
-        if anterior in ("sucesso", "ja_existia"):
+        filepath = PDF_DIR / f"{entry['id']}.pdf"
+        # O CSV é versionado e os PDFs não: sem o arquivo, baixa de novo
+        if anterior in ("sucesso", "ja_existia") and pdf_local_valido(filepath):
             totals["pulado"] += 1
             log.info(f"  [{i}/{total}] {entry['id']} — já processado")
             continue
 
-        filepath = PDF_DIR / f"{entry['id']}.pdf"
         if pdf_local_valido(filepath):
             status = "ja_existia"
         elif "%3F" in entry["url_pdf"]:
@@ -327,6 +328,7 @@ def main():
         # Repetir o erro de execuções anteriores não acrescenta linha
         if status != anterior:
             append_csv(entry)
+        status_anterior[entry["id"]] = status
         log.info(f"  [{i}/{total}] {entry['id']} — {status}")
 
         if status != "ja_existia":

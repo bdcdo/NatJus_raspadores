@@ -30,3 +30,7 @@ distribuicao_estados.xlsx
 
 # Arquivos temporários de download
 *.tmp
+
+# TRF3: o painel liga cada nota ao nº do processo, processo SEI, vara e
+# andamento. O CSV completo fica fora do git (vai para o Drive do projeto).
+output/trf3/metadados.csv

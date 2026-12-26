@@ -43,6 +43,8 @@ DELAY = 0.5
 MAX_RETRIES = 3
 TIMEOUT = 30
 TIMEOUT_LISTA = 120  # a página da lista tem ~3 MB
+# Interrompe a coleta após tantos erros seguidos (e-NatJus fora do ar ou bloqueio)
+MAX_ERROS_SEGUIDOS = 20
 USER_AGENT = "NatJus-TRF4-TELESSAUDE-Scraper/1.0 (pesquisa academica)"
 
 CSV_COLUMNS = [
@@ -330,15 +332,17 @@ def main():
 
     totals = {"sucesso": 0, "ja_existia": 0, "erro": 0, "sem_pdf": 0, "pulado": 0}
     total = len(entries)
+    erros_seguidos = 0
 
     for i, entry in enumerate(entries, 1):
         anterior = status_anterior.get(entry["id"])
-        if anterior in ("sucesso", "ja_existia"):
+        filepath = PDF_DIR / f"nt_{entry['id']}.pdf"
+        # O CSV é versionado e os PDFs não: sem o arquivo, baixa de novo
+        if anterior in ("sucesso", "ja_existia") and pdf_local_valido(filepath):
             totals["pulado"] += 1
             log.info(f"  [{i}/{total}] {entry['id']} — já processado")
             continue
 
-        filepath = PDF_DIR / f"nt_{entry['id']}.pdf"
         dados = get_dados_enatjus(session, entry["id"])
         time.sleep(DELAY)
         if dados:
@@ -364,10 +368,21 @@ def main():
         # Repetir erro/sem_pdf de execuções anteriores não acrescenta linha
         if status != anterior:
             append_csv(entry)
+        status_anterior[entry["id"]] = status
         log.info(f"  [{i}/{total}] {entry['id']} — {status}")
 
         if status == "sucesso":
             time.sleep(DELAY)
+
+        # Página do e-NatJus fora do ar conta como erro, mesmo que o PDF venha
+        # do link da lista
+        erros_seguidos = erros_seguidos + 1 if status == "erro" or dados is None else 0
+        if erros_seguidos >= MAX_ERROS_SEGUIDOS:
+            log.error(
+                f"{erros_seguidos} erros seguidos; o e-NatJus parece fora do ar. "
+                "Interrompendo (rode de novo depois para retomar)."
+            )
+            break
 
     log.info("=" * 60)
     log.info("CONCLUÍDO!")

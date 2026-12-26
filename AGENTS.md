@@ -164,18 +164,21 @@ def download_pdf(session, url, filepath):
 ### Resume (retomada)
 
 ```python
-def load_already_downloaded():
-    downloaded = set()
+def load_already_downloaded() -> dict[str, str]:
+    """id -> último status registrado (a última linha do id vale)."""
+    status = {}
     if CSV_PATH.exists():
-        with open(CSV_PATH, "r", encoding="utf-8") as f:
+        with open(CSV_PATH, "r", encoding="utf-8-sig") as f:
             for row in csv.DictReader(f):
-                downloaded.add(row["id"])
-    return downloaded
+                status[row["id"]] = row["status_download"]
+    return status
 ```
 
-- Carregar IDs já processados na inicialização
-- Pular itens que já estão no CSV com status `sucesso` ou `ja_existia`
-- Append incremental ao CSV (1 linha por item) para minimizar perda em interrupção
+- Carregar o último status de cada id na inicialização
+- Pular o item só se o último status for `sucesso` ou `ja_existia` **e** o PDF existir no disco (os CSVs vão para o git, os PDFs não: num clone novo, o raspador precisa baixar tudo de novo)
+- Gravar uma linha nova só quando o status mudar (`erro` repetido não acumula linhas) e atualizar o dicionário depois de cada item
+- Parar depois de N erros seguidos (ex.: 20), para não insistir num portal fora do ar
+- Append incremental ao CSV para minimizar perda em interrupção
 
 ## O que NÃO padronizar
 

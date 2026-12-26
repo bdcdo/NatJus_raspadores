@@ -27,7 +27,10 @@ import requests
 PAGE_URL = "https://www.tjce.jus.br/nota-tecnica/"
 AJAX_URL = "https://www.tjce.jus.br/wp-admin/admin-ajax.php"
 AJAX_ACTION = "SS_Nota_Tecnica"
-PAGE_SIZE = 100
+# O endpoint serve o acervo inteiro (2.452 notas, ~0,8 MB) numa página só em ~5 s
+# (medido em 26/12/2026). Uma página evita também que a ordenação por título,
+# que tem empates, desloque itens entre páginas.
+PAGE_SIZE = 3000
 
 OUTPUT_DIR = Path("output/ce_tjce")
 PDF_DIR = OUTPUT_DIR / "pdfs"
@@ -35,6 +38,8 @@ CSV_PATH = OUTPUT_DIR / "metadados.csv"
 
 DELAY = 0.5
 MAX_RETRIES = 3
+# Interrompe a coleta após tantos erros seguidos (site fora do ar ou bloqueio)
+MAX_ERROS_SEGUIDOS = 20
 TIMEOUT = 30
 USER_AGENT = "NatJus-CE-Scraper/1.0 (pesquisa academica)"
 
@@ -124,8 +129,6 @@ def list_items(session: requests.Session, limite: int | None) -> list[dict]:
         if not data:
             break
         for item in data:
-            # A ordenação é por título; se o acervo mudar durante a coleta,
-            # um item pode reaparecer na página seguinte
             if item["ID"] in seen:
                 continue
             seen.add(item["ID"])
@@ -180,12 +183,17 @@ def build_entry(item: dict) -> dict:
 # --- Download ---
 
 
-def download_pdf(session: requests.Session, url: str, filepath: Path) -> str:
-    """Baixa um PDF com retries. Retorna status: sucesso/erro/ja_existia."""
+def pdf_local_valido(filepath: Path) -> bool:
     if filepath.exists() and filepath.stat().st_size > 0:
         with open(filepath, "rb") as f:
-            if f.read(4) == b"%PDF":
-                return "ja_existia"
+            return f.read(4) == b"%PDF"
+    return False
+
+
+def download_pdf(session: requests.Session, url: str, filepath: Path) -> str:
+    """Baixa um PDF com retries. Retorna status: sucesso/erro/ja_existia."""
+    if pdf_local_valido(filepath):
+        return "ja_existia"
 
     tmp_path = filepath.with_suffix(".tmp")
 
@@ -245,18 +253,20 @@ def main():
 
     totals = {"sucesso": 0, "ja_existia": 0, "erro": 0, "sem_pdf": 0, "pulado": 0}
     n = len(items)
+    erros_seguidos = 0
 
     for i, item in enumerate(items, 1):
         entry = build_entry(item)
         item_id = entry["id"]
         anterior = status_anterior.get(item_id)
+        filepath = PDF_DIR / f"{item_id}.pdf"
 
-        if anterior in ("sucesso", "ja_existia"):
+        # O CSV é versionado e os PDFs não: sem o arquivo, baixa de novo
+        if anterior in ("sucesso", "ja_existia") and pdf_local_valido(filepath):
             totals["pulado"] += 1
             log.info(f"  [{i}/{n}] {item_id} — já processado")
             continue
 
-        filepath = PDF_DIR / f"{item_id}.pdf"
         if entry["url_pdf"]:
             status = download_pdf(session, entry["url_pdf"], filepath)
         else:
@@ -268,10 +278,19 @@ def main():
         # Repetir erro/sem_pdf de execuções anteriores não acrescenta linha
         if status != anterior:
             append_csv(entry)
+        status_anterior[item_id] = status
         log.info(f"  [{i}/{n}] {item_id} — {status}")
 
         if status in ("sucesso", "erro"):
             time.sleep(DELAY)
+
+        erros_seguidos = erros_seguidos + 1 if status == "erro" else 0
+        if erros_seguidos >= MAX_ERROS_SEGUIDOS:
+            log.error(
+                f"{erros_seguidos} erros seguidos; o portal do TJCE parece fora do ar. "
+                "Interrompendo (rode de novo depois para retomar)."
+            )
+            break
 
     log.info("=" * 60)
     log.info("CONCLUÍDO!")

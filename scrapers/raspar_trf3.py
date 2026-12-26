@@ -314,7 +314,7 @@ def extract_numero(url: str) -> str:
     """
     nome = url.rsplit("/", 1)[-1]
     m = re.match(
-        r"(?:NT|RT)(?:_COMPL)?[_\s-]*(\d{1,6})(?:[_-]A)?(?:[_-](\d{4}))?(?=[_-])", nome, re.I
+        r"(?:NT|RT)(?:_COMPL)?[_\s-]*(\d{1,6})(?:[_-]A)?(?:[_-](\d{4}))?(?=[_.-])", nome, re.I
     )
     if not m:
         return ""
@@ -405,12 +405,17 @@ def build_items(session: requests.Session) -> list[dict]:
 # --- Download ---
 
 
-def download_pdf(session: requests.Session, url: str, filepath: Path) -> str:
-    """Baixa um PDF com retries. Retorna status: sucesso/erro/ja_existia."""
+def pdf_local_valido(filepath: Path) -> bool:
     if filepath.exists() and filepath.stat().st_size > 0:
         with open(filepath, "rb") as f:
-            if f.read(4) == b"%PDF":
-                return "ja_existia"
+            return f.read(4) == b"%PDF"
+    return False
+
+
+def download_pdf(session: requests.Session, url: str, filepath: Path) -> str:
+    """Baixa um PDF com retries. Retorna status: sucesso/erro/ja_existia."""
+    if pdf_local_valido(filepath):
+        return "ja_existia"
 
     tmp_path = filepath.with_suffix(".tmp")
     for attempt in range(1, MAX_RETRIES + 1):
@@ -488,7 +493,9 @@ def main():
     erros_seguidos = 0
     for i, item in enumerate(items, 1):
         anterior = status_anterior.get(item["id"])
-        if anterior in ("sucesso", "ja_existia"):
+        filepath = PDF_DIR / f"{safe_name(item['id'])}.pdf"
+        # O CSV é versionado e os PDFs não: sem o arquivo, baixa de novo
+        if anterior in ("sucesso", "ja_existia") and pdf_local_valido(filepath):
             totals["pulado"] += 1
             log.info(f"  [{i}/{len(items)}] {item['id']} — já processado")
             continue
@@ -496,7 +503,6 @@ def main():
         if not item["url_pdf"]:
             status = "sem_pdf"
         else:
-            filepath = PDF_DIR / f"{safe_name(item['id'])}.pdf"
             status = download_pdf(session, item["url_pdf"], filepath)
             if status in ("sucesso", "ja_existia"):
                 item["caminho_local"] = filepath.as_posix()
@@ -507,6 +513,7 @@ def main():
         # Repetir erro/sem_pdf de execuções anteriores não acrescenta linha
         if status != anterior:
             append_csv(item)
+        status_anterior[item["id"]] = status
         log.info(f"  [{i}/{len(items)}] {item['id']} — {status}")
 
         erros_seguidos = erros_seguidos + 1 if status == "erro" else 0
