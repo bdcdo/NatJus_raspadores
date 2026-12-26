@@ -40,6 +40,25 @@ Coleta das bases novas (CE, RN, RR e TRF4) em 23/12/2026.
 - **TRF4 Telessaúde:** os metadados vêm da lista do TRF4 e da página pública de cada nota no e-NatJus (CID, conclusão, tipo de tecnologia). O raspador não guarda idade, sexo nem cidade do paciente, que aparecem nessa página.
 - **Sites que recusam IP estrangeiro:** a página do TRF4 não respondeu a uma VM fora do Brasil; rode os raspadores do TRF4 de um IP brasileiro.
 
+### O que ficou faltando e por quê (situação em 26/12/2026)
+
+| Base | O que falta | Por quê | Como resolver |
+|------|-------------|---------|---------------|
+| TRF3 | os 2.772 PDFs (e o CSV no git) | `www.trf3.jus.br` não responde desde 23/12/2026, nem de IP brasileiro (erro HTTP/2 na borda Akamai). O CSV fica fora do git porque liga cada nota ao nº do processo, processo SEI e vara | rodar `raspar_trf3.py` quando o site voltar; o CSV completo vai para o Drive |
+| RN (JFRN) | os 550 PDFs | `judsaude.jfrn.jus.br` redireciona qualquer acesso para a página inicial da JFRN, também no navegador | o texto integral está em `textos/` (Drive); rodar `raspar_rn.py` de novo quando o servidor voltar ou pedir os PDFs à JFRN |
+| RN (JFRN) | `data_emissao` em 348 das 550 notas | o texto das notas antigas não traz data reconhecível | ler a data no PDF, quando houver |
+| CE (TJCE) | 1 PDF (id 519, trastuzumabe entansina) | o link da origem dá 404 | nenhum pelo raspador |
+| TRF4 Telessaúde | 5 PDFs (ids 502339, 503911, 573932, 578143, 591229) | a página da nota no e-NatJus não tem link de PDF (`sem_pdf`) | rodar de novo depois: o raspador volta a tentar |
+| TRF4 Telessaúde | 1 nota (id 16773, de 2020) | a nota não existe mais no e-NatJus, e o link antigo da lista não devolve PDF | nenhum pelo raspador |
+| SC (JFSC) | separar as notas da JFSC | a página do TRF4 não diz de qual seção judiciária veio cada nota | nenhum pelo raspador |
+| RR (TJRR) | notas anteriores à nº 1496 | o portal só publica as de 2025 em diante | pedido ao TJRR |
+| RR (TJRR) | texto dos PDFs | os PDFs são imagens, sem camada de texto | OCR |
+| SP, RJ, MG, DF | PDFs num clone novo | os raspadores antigos pulam tudo o que o CSV versionado marca como baixado, sem conferir se o PDF está no disco | rodar numa pasta sem o CSV, ou trazer os PDFs do Drive |
+
+### Onde estão os PDFs
+
+Os PDFs e os textos da JFRN ficam fora do git, no Google Drive do projeto (`Meu Drive/NatJus_raspadores/<base>/`), com a mesma estrutura de `output/`.
+
 ---
 
 ## 🚀 Instalação
