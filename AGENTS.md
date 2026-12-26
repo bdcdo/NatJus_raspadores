@@ -178,6 +178,8 @@ def load_already_downloaded() -> dict[str, str]:
 - Pular o item só se o último status for `sucesso` ou `ja_existia` **e** o PDF existir no disco (os CSVs vão para o git, os PDFs não: num clone novo, o raspador precisa baixar tudo de novo)
 - Gravar uma linha nova só quando o status mudar (`erro` repetido não acumula linhas) e atualizar o dicionário depois de cada item
 - Parar depois de N erros seguidos (ex.: 20), para não insistir num portal fora do ar
+  (exceção: `raspar_rn.py` só deixa de tentar PDFs depois de 3 respostas sem PDF seguidas e continua salvando os textos)
+- Descartar ids repetidos ao montar a lista de itens
 - Append incremental ao CSV para minimizar perda em interrupção
 
 ## O que NÃO padronizar

@@ -101,9 +101,15 @@ def extrair_data(texto: str) -> str:
     eletrônica ("Data e hora da assinatura: dd/mm/aaaa"). Sem nenhum, fica vazio.
     """
     t = limpar(texto)
-    m = re.search(r"Data de conclus[ãa]o:\s*(\d{2})/(\d{2})/(\d{4})", t)
-    if m:
-        return f"{m.group(3)}-{m.group(2)}-{m.group(1)}"
+
+    def data_rotulada(rotulo: str) -> str:
+        """Data dd/mm/aaaa logo após "<rótulo>:", em AAAA-MM-DD."""
+        m = re.search(rotulo + r":\s*(\d{2})/(\d{2})/(\d{4})", t)
+        return f"{m.group(3)}-{m.group(2)}-{m.group(1)}" if m else ""
+
+    data = data_rotulada(r"Data de conclus[ãa]o")
+    if data:
+        return data
     datas = re.findall(
         r"Natal\s*(?:[/(-]?\s*RN\s*\)?)?\s*,?\s*(\d{1,2})\s*º?\s*"
         r"(?:de\s+([a-zç]+)\s+de\s+|/\s*(\d{1,2})\s*/\s*)(\d{4})",
@@ -115,10 +121,7 @@ def extrair_data(texto: str) -> str:
         num_mes = MESES.get(mes_extenso.lower()) if mes_extenso else int(mes_num)
         if num_mes and 1 <= num_mes <= 12:
             return f"{ano}-{num_mes:02d}-{int(dia):02d}"
-    m = re.search(r"Data e hora da assinatura:\s*(\d{2})/(\d{2})/(\d{4})", t)
-    if m:
-        return f"{m.group(3)}-{m.group(2)}-{m.group(1)}"
-    return ""
+    return data_rotulada("Data e hora da assinatura")
 
 
 def extrair_numero_nota(texto: str) -> str:
@@ -148,7 +151,8 @@ def get_json_with_retry(
 def listar_notas(session: requests.Session, limite: int | None = None) -> list[dict]:
     """Percorre a API paginada e devolve os itens (com texto), ordenados por id.
 
-    Com `limite`, para de paginar assim que juntar itens suficientes.
+    Com `limite`, para de paginar assim que juntar itens suficientes e devolve
+    só os `limite` primeiros.
     """
     headers = {"Authorization": f"Bearer {API_TOKEN}"}
     itens: dict[int, dict] = {}
@@ -180,7 +184,8 @@ def listar_notas(session: requests.Session, limite: int | None = None) -> list[d
     # faltar ou repetir item. Avisa para rodar de novo (a retomada cuida do resto).
     if not limite and total is not None and len(itens) != total:
         log.warning(f"API informou {total} itens, mas vieram {len(itens)} ids distintos")
-    return [itens[k] for k in sorted(itens)]
+    ordenados = [itens[k] for k in sorted(itens)]
+    return ordenados[:limite] if limite else ordenados
 
 
 def montar_entrada(item: dict, texto: str) -> dict:
@@ -212,12 +217,17 @@ def montar_entrada(item: dict, texto: str) -> dict:
 # --- Download / gravação ---
 
 
-def download_pdf(session: requests.Session, url: str, filepath: Path) -> str:
-    """Baixa um PDF com retries. Retorna status: sucesso/erro/ja_existia."""
+def pdf_local_valido(filepath: Path) -> bool:
     if filepath.exists() and filepath.stat().st_size > 0:
         with open(filepath, "rb") as f:
-            if f.read(4) == b"%PDF":
-                return "ja_existia"
+            return f.read(4) == b"%PDF"
+    return False
+
+
+def download_pdf(session: requests.Session, url: str, filepath: Path) -> str:
+    """Baixa um PDF com retries. Retorna status: sucesso/erro/ja_existia."""
+    if pdf_local_valido(filepath):
+        return "ja_existia"
 
     tmp_path = filepath.with_suffix(".tmp")
 
@@ -303,8 +313,6 @@ def main():
 
     itens = listar_notas(session, args.limite)
     log.info(f"Total na listagem: {len(itens)}")
-    if args.limite:
-        itens = itens[: args.limite]
 
     totals = {"sucesso": 0, "ja_existia": 0, "erro": 0, "pulado": 0}
     nao_pdf_seguidos = 0
@@ -314,7 +322,7 @@ def main():
         anterior = status_anterior.get(item_id)
         filepath = PDF_DIR / f"jfrn_{item_id}.pdf"
         # O CSV é versionado e os PDFs não: sem o arquivo, baixa de novo
-        if anterior in ("sucesso", "ja_existia") and filepath.exists():
+        if anterior in ("sucesso", "ja_existia") and pdf_local_valido(filepath):
             totals["pulado"] += 1
             log.info(f"  [{i}/{len(itens)}] {item_id} — já processado")
             continue

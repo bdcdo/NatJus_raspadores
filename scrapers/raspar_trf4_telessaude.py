@@ -337,8 +337,9 @@ def main():
     for i, entry in enumerate(entries, 1):
         anterior = status_anterior.get(entry["id"])
         filepath = PDF_DIR / f"nt_{entry['id']}.pdf"
+        pdf_ok = pdf_local_valido(filepath)
         # O CSV é versionado e os PDFs não: sem o arquivo, baixa de novo
-        if anterior in ("sucesso", "ja_existia") and pdf_local_valido(filepath):
+        if anterior in ("sucesso", "ja_existia") and pdf_ok:
             totals["pulado"] += 1
             log.info(f"  [{i}/{total}] {entry['id']} — já processado")
             continue
@@ -352,17 +353,21 @@ def main():
             # Fallback: o próprio link da lista já é o PDF
             entry["url_pdf"] = entry["url_nota"]
 
-        if pdf_local_valido(filepath):
+        if pdf_ok:
             status = "ja_existia"
         elif entry["url_pdf"]:
             status = download_pdf(session, entry["url_pdf"], filepath)
         else:
-            status = "sem_pdf" if dados is not None else "erro"
+            status = "sem_pdf"
+        if status in ("sucesso", "ja_existia"):
+            entry["caminho_local"] = filepath.as_posix()
+        if dados is None:
+            # Sem a página do e-NatJus faltam CID, conclusão etc.: fica como
+            # erro para a retomada buscar de novo (o PDF, se veio, fica no disco)
+            status = "erro"
 
         entry["ano"] = entry["data_conclusao"][-4:] if entry["data_conclusao"] else ""
         entry["status_download"] = status
-        if status in ("sucesso", "ja_existia"):
-            entry["caminho_local"] = filepath.as_posix()
         totals[status] += 1
 
         # Repetir erro/sem_pdf de execuções anteriores não acrescenta linha
@@ -374,9 +379,7 @@ def main():
         if status == "sucesso":
             time.sleep(DELAY)
 
-        # Página do e-NatJus fora do ar conta como erro, mesmo que o PDF venha
-        # do link da lista
-        erros_seguidos = erros_seguidos + 1 if status == "erro" or dados is None else 0
+        erros_seguidos = erros_seguidos + 1 if status == "erro" else 0
         if erros_seguidos >= MAX_ERROS_SEGUIDOS:
             log.error(
                 f"{erros_seguidos} erros seguidos; o e-NatJus parece fora do ar. "

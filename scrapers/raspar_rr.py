@@ -308,6 +308,13 @@ def main():
     log.info(f"Listando categoria raiz {CATEGORIA_RAIZ} e subcategorias...")
     entradas = [montar_entrada(f) for f in listar_arquivos(session, CATEGORIA_RAIZ)]
     entradas.sort(key=lambda e: (e["ano"], int(e["numero_parecer"] or 0), e["id"]))
+    # Descarta ids repetidos, mantendo a primeira ocorrência
+    unicos: dict[str, dict] = {}
+    for e in entradas:
+        unicos.setdefault(e["id"], e)
+    if len(unicos) < len(entradas):
+        log.warning(f"{len(entradas) - len(unicos)} ids repetidos descartados")
+    entradas = list(unicos.values())
     log.info(f"Total de notas técnicas na listagem: {len(entradas)}")
     if args.limite:
         entradas = entradas[: args.limite]

@@ -13,8 +13,8 @@ Uso: uv run python scrapers/raspar_ce.py [--limite N]
 """
 
 import argparse
-import html
 import csv
+import html
 import logging
 import re
 import time
@@ -117,31 +117,15 @@ def fetch_page(session: requests.Session, start: int, length: int) -> dict:
 
 
 def list_items(session: requests.Session, limite: int | None) -> list[dict]:
-    """Percorre a paginação do DataTables e devolve os itens brutos."""
-    items: list[dict] = []
-    seen: set[int] = set()
-    start = 0
-    page = fetch_page(session, start, PAGE_SIZE)
+    """Lê a listagem numa requisição só e devolve os itens brutos."""
+    page = fetch_page(session, 0, min(PAGE_SIZE, limite) if limite else PAGE_SIZE)
     total = int(page.get("recordsFiltered") or page.get("recordsTotal") or 0)
     log.info(f"Acervo informado pelo site: {total} notas técnicas")
-    while True:
-        data = page.get("data") or []
-        if not data:
-            break
-        for item in data:
-            if item["ID"] in seen:
-                continue
-            seen.add(item["ID"])
-            items.append(item)
-        log.info(f"  Listagem: {len(items)}/{total}")
-        start += len(data)
-        if start >= total or (limite and len(items) >= limite):
-            break
-        time.sleep(DELAY)
-        page = fetch_page(session, start, PAGE_SIZE)
+    # Descarta IDs repetidos, mantendo a primeira ocorrência
+    items = list({item["ID"]: item for item in page.get("data") or []}.values())
     if not limite and len(items) != total:
         log.warning(f"Listagem trouxe {len(items)} itens, site informa {total}")
-    return items[:limite] if limite else items
+    return items
 
 
 def normalize_pdf_url(url: str) -> str:

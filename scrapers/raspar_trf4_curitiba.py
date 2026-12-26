@@ -32,6 +32,7 @@ CSV_PATH = OUTPUT_DIR / "metadados.csv"
 
 DELAY = 0.5
 MAX_RETRIES = 3
+MAX_ERROS_SEGUIDOS = 20
 TIMEOUT = 30
 USER_AGENT = "NatJus-TRF4-CURITIBA-Scraper/1.0 (pesquisa academica)"
 
@@ -244,11 +245,19 @@ def main():
 
     entries = parse_lista(session)
     time.sleep(DELAY)
+    # Descarta ids repetidos, mantendo a primeira ocorrência
+    unicos: dict[str, dict] = {}
+    for e in entries:
+        unicos.setdefault(e["id"], e)
+    if len(unicos) < len(entries):
+        log.warning(f"{len(entries) - len(unicos)} ids repetidos descartados")
+    entries = list(unicos.values())
     if args.limite:
         entries = entries[: args.limite]
 
     totals = {"sucesso": 0, "ja_existia": 0, "erro": 0, "pulado": 0}
     total = len(entries)
+    erros_seguidos = 0
 
     for i, entry in enumerate(entries, 1):
         anterior = status_anterior.get(entry["id"])
@@ -272,6 +281,14 @@ def main():
 
         if status != "ja_existia":
             time.sleep(DELAY)
+
+        erros_seguidos = erros_seguidos + 1 if status == "erro" else 0
+        if erros_seguidos >= MAX_ERROS_SEGUIDOS:
+            log.error(
+                f"{erros_seguidos} erros seguidos; o site do TRF4 parece fora do ar. "
+                "Interrompendo (rode de novo depois para retomar)."
+            )
+            break
 
     log.info("=" * 60)
     log.info("CONCLUÍDO!")
