@@ -14,26 +14,50 @@ Este projeto automatiza a coleta desses documentos a partir das bases próprias 
 
 ## 📊 Dados coletados
 
-| Estado | Tribunal | Pareceres | PDFs baixados | Taxa de sucesso |
-|--------|----------|-----------|---------------|-----------------|
+| Base | Tribunal | Documentos | PDFs baixados | Taxa de sucesso |
+|------|----------|------------|---------------|-----------------|
 | 🏛️ SP | TJSP | 17.443 | 17.443 | 100% |
 | 🏛️ RJ | TRF2 | 12.589 | 11.546 | 91,7% |
+| 🏛️ TRF4 Telessaúde (inclui SC) | TRF4 / e-NatJus | 5.149 | 5.143 | 99,9% |
 | 🏛️ MG | TJMG | 3.911 | 3.887 | 99,4% |
 | 🏛️ DF | TJDFT | 3.213 | 3.213 | 100% |
-| | **Total** | **37.156** | **36.089** | **97,1%** |
+| 🏛️ CE | TJCE | 2.452 | 2.451 | 99,96% |
+| 🏛️ RN | JFRN | 550 | 0 | 0% (texto integral) |
+| 🏛️ RR | TJRR | 199 | 199 | 100% |
+| 🏛️ TRF4 Curitiba | TRF4 | 54 | 54 | 100% |
+| 🏛️ TRF4 Londrina | TRF4 | 53 | 53 | 100% |
+| | **Total** | **45.613** | **43.989** | **96,4%** |
 
-### Bases planejadas (ainda sem raspador)
+Coleta das bases novas (CE, RN, RR e TRF4) em 23/12/2026.
 
-| Base | Acervo estimado | Dificuldade | Tecnologia |
-|------|-----------------|-------------|------------|
-| CE (TJCE) | 2.452 | Difícil | Playwright (reCAPTCHA) |
-| TRF3 (SP/MS) | 1.799 | Média | Playwright (Power BI) |
-| TRF4 Telessaúde | 400+ | Média | requests + BS4 |
-| RN (JFRN) | 200-300 | Fácil-Média | requests (API REST) |
-| TRF4 Curitiba | ~50 | Fácil | requests + BS4 |
-| TRF4 Londrina | 45 | Fácil | requests + BS4 |
-| SC (JFSC) | ~10-20 | Média | requests + BS4 |
-| RR (TJRR) | Pequeno | Média | requests + BS4 |
+### Observações por base
+
+- **TRF3 (SP/MS):** `raspar_trf3.py` lê o acervo pela API pública do painel Power BI (2.899 itens em 23/12/2026: 2.706 notas técnicas e 193 complementares). O download não foi feito porque o site do TRF3 estava fora do ar; rode o script quando ele voltar.
+- **RN (JFRN):** o servidor de PDFs (`judsaude.jfrn.jus.br`) redireciona todo acesso para a página inicial da JFRN. O raspador guarda o texto integral de cada nota, que a API devolve, em `output/rn_jfrn/textos/`, fora do git porque traz nome de paciente e número de processo. Quando o servidor voltar, rodar de novo baixa os PDFs.
+- **SC (JFSC):** o portal antigo da JFSC redireciona para o TRF4, e as notas da JFSC estão na página "Notas Técnicas - Telessaúde e e-NatJus" do TRF4, coberta por `raspar_trf4_telessaude.py`.
+- **CE (TJCE):** a lista vem do endpoint da tabela do portal, sem captcha. O acervo parou em 11/2025, quando o NatJus-CE passou a atender pelo e-NatJus do CNJ.
+- **RR (TJRR):** os PDFs são imagens das páginas, sem camada de texto; para ler o conteúdo é preciso OCR.
+- **TRF4 Telessaúde:** os metadados vêm da lista do TRF4 e da página pública de cada nota no e-NatJus (CID, conclusão, tipo de tecnologia). O raspador não guarda idade, sexo nem cidade do paciente, que aparecem nessa página.
+- **Sites que recusam IP estrangeiro:** a página do TRF4 não respondeu a uma VM fora do Brasil; rode os raspadores do TRF4 de um IP brasileiro.
+
+### O que ficou faltando e por quê (situação em 26/12/2026)
+
+| Base | O que falta | Por quê | Como resolver |
+|------|-------------|---------|---------------|
+| TRF3 | os 2.772 PDFs (e o CSV no git) | `www.trf3.jus.br` não responde desde 23/12/2026, nem de IP brasileiro (erro HTTP/2 na borda Akamai). O CSV fica fora do git porque liga cada nota ao nº do processo, processo SEI e vara | rodar `raspar_trf3.py` quando o site voltar; o CSV completo vai para o Drive |
+| RN (JFRN) | os 550 PDFs | `judsaude.jfrn.jus.br` redireciona qualquer acesso para a página inicial da JFRN, também no navegador | o texto integral está em `textos/` (Drive); rodar `raspar_rn.py` de novo quando o servidor voltar ou pedir os PDFs à JFRN |
+| RN (JFRN) | `data_emissao` em 348 das 550 notas | o texto das notas antigas não traz data reconhecível | ler a data no PDF, quando houver |
+| CE (TJCE) | 1 PDF (id 519, trastuzumabe entansina) | o link da origem dá 404 | nenhum pelo raspador |
+| TRF4 Telessaúde | 5 PDFs (ids 502339, 503911, 573932, 578143, 591229) | a página da nota no e-NatJus não tem link de PDF (`sem_pdf`) | rodar de novo depois: o raspador volta a tentar |
+| TRF4 Telessaúde | 1 nota (id 16773, de 2020) | a nota não existe mais no e-NatJus, e o link antigo da lista não devolve PDF | nenhum pelo raspador |
+| SC (JFSC) | separar as notas da JFSC | a página do TRF4 não diz de qual seção judiciária veio cada nota | nenhum pelo raspador |
+| RR (TJRR) | notas anteriores à nº 1496 | o portal só publica as de 2025 em diante | pedido ao TJRR |
+| RR (TJRR) | texto dos PDFs | os PDFs são imagens, sem camada de texto | OCR |
+| SP, RJ, MG, DF | PDFs num clone novo | os raspadores antigos pulam tudo o que o CSV versionado marca como baixado, sem conferir se o PDF está no disco | rodar numa pasta sem o CSV, ou trazer os PDFs do Drive |
+
+### Onde estão os PDFs
+
+Os PDFs e os textos da JFRN ficam fora do git, no Google Drive do projeto (`Meu Drive/NatJus_raspadores/<base>/`), com a mesma estrutura de `output/`.
 
 ---
 
@@ -56,6 +80,13 @@ uv run python scrapers/raspar_sp.py    # São Paulo (TJSP)
 uv run python scrapers/raspar_mg.py    # Minas Gerais (TJMG)
 uv run python scrapers/raspar_rj.py    # Rio de Janeiro (TRF2)
 uv run python scrapers/raspar_df.py    # Distrito Federal (TJDFT)
+uv run python scrapers/raspar_ce.py    # Ceará (TJCE)
+uv run python scrapers/raspar_rn.py    # Rio Grande do Norte (JFRN)
+uv run python scrapers/raspar_rr.py    # Roraima (TJRR)
+uv run python scrapers/raspar_trf3.py  # TRF3 (SP/MS)
+uv run python scrapers/raspar_trf4_curitiba.py
+uv run python scrapers/raspar_trf4_londrina.py
+uv run python scrapers/raspar_trf4_telessaude.py
 ```
 
 Todos os raspadores suportam **retomada automática**: se interrompidos, basta rodar novamente que continuam de onde pararam.
@@ -70,17 +101,23 @@ output/
 │   ├── metadados.csv     # Metadados de todos os pareceres
 │   └── pdfs/             # PDFs baixados (~17k arquivos)
 ├── mg_tjmg/
-│   ├── metadados.csv
-│   └── pdfs/
 ├── rj_trf2/
+├── df_tjdft/
+├── ce_tjce/
+├── rn_jfrn/
 │   ├── metadados.csv
-│   └── pdfs/
-└── df_tjdft/
-    ├── metadados.csv
-    └── pdfs/
+│   ├── pdfs/
+│   └── textos/           # texto integral das notas (fora do git)
+├── rr_tjrr/
+├── trf3/
+├── trf4_curitiba/
+├── trf4_londrina/
+└── trf4_telessaude/
 ```
 
-Os **CSVs são versionados** no repositório. Os PDFs são excluídos via `.gitignore` por serem muito grandes (~20GB+).
+Cada pasta tem `metadados.csv` e `pdfs/`.
+
+Os **CSVs são versionados** no repositório. Os PDFs são excluídos via `.gitignore` por serem muito grandes (~20GB+), assim como os textos da JFRN.
 
 Cada CSV contém pelo menos as colunas: `id`, `titulo`, `url_pdf`, `caminho_local`, `status_download`. Colunas extras variam por base (ex: `cid`, `doenca`, `tecnologia`).
 
@@ -108,4 +145,4 @@ Consulte o [`AGENTS.md`](AGENTS.md) para as convenções de padronização — n
 
 ## Licença
 
-O código é distribuído sob a [licença MIT](LICENSE). Os raspadores de MG, DFT e TRF-4 (Curitiba e Londrina) partiram dos repositórios da Mariana Püschel, também sob MIT.
+O código é distribuído sob a [licença MIT](LICENSE). Os raspadores de MG e DFT partiram dos repositórios da Mariana Püschel, também sob MIT. Os de RN, RR, TRF3 e TRF4 (Curitiba, Londrina e Telessaúde) foram reescritos a partir dos raspadores que ela levantou para essas bases.
