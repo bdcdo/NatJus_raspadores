@@ -56,14 +56,13 @@ def setup():
 
 
 def load_already_downloaded():
-    """Carrega UUIDs já processados do CSV para resume."""
-    downloaded = set()
+    """Carrega os UUIDs já baixados do CSV; os que deram erro são tentados de novo."""
+    status = {}
     if CSV_PATH.exists():
         with open(CSV_PATH, "r", encoding="utf-8") as f:
-            reader = csv.DictReader(f)
-            for row in reader:
-                downloaded.add(row["uuid"])
-    return downloaded
+            for row in csv.DictReader(f):
+                status[row["uuid"]] = row["status_download"]
+    return {u for u, s in status.items() if s in ("sucesso", "ja_existia")}
 
 
 def fetch_with_retry(session, url, params=None):
