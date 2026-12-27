@@ -135,6 +135,13 @@ def test_rj_ano_vazio_falha(ambiente, monkeypatch):
     assert [r["arquivo_local"] for r in linhas(mod)] == ["a.pdf"]  # os outros anos seguem
 
 
+def test_rj_ano_corrente_vazio_so_avisa(ambiente, monkeypatch):
+    from datetime import date
+    mod = carregar("raspar_rj")
+    rj_lista(mod, monkeypatch, {2019: ["a.pdf"], date.today().year: []})
+    assert rodar(mod, monkeypatch, rj_handler({"a.pdf": "ok"}))[0] == 0
+
+
 def test_rj_hub_vazio_falha(ambiente, monkeypatch):
     mod = carregar("raspar_rj")
     rj_lista(mod, monkeypatch, {})
@@ -241,7 +248,8 @@ def test_mg_limite(ambiente, monkeypatch):
 
 def sp_setup(mod, monkeypatch, ids, estado):
     itens = [{"Id": i, "Cids": [], "TipoAcao": "", "Tecnologia": ""} for i in ids]
-    monkeypatch.setattr(mod, "fetch_page", lambda s, start: (itens if start == 0 else [], len(itens)))
+    monkeypatch.setattr(
+        mod, "fetch_page", lambda s, start, length=None: (itens if start == 0 else [], len(itens)))
 
     def h(url, kw):
         i = int(url.rsplit("/", 1)[-1])
@@ -265,7 +273,8 @@ def test_sp_retomada(ambiente, monkeypatch):
 
     estado[2] = "ok"
     rodar(mod, monkeypatch, h)
-    assert linhas(mod)[-1] == {**linhas(mod)[-1], "id": "2", "status_download": "sucesso"}
+    ultima = linhas(mod)[-1]
+    assert (ultima["id"], ultima["status_download"]) == ("2", "sucesso")
 
     shutil.rmtree(mod.PDF_DIR)
     _, sess = rodar(mod, monkeypatch, h)
@@ -325,19 +334,21 @@ def test_df_retomada(ambiente, monkeypatch):
     assert code == 0 and len(linhas(mod)) == n and (mod.PDF_DIR / f"{base}.pdf").exists()
 
 
+def df_semear(mod, ids, com_pdf):
+    """Registra ids como baixados no CSV (e, com com_pdf, põe os PDFs no disco)."""
+    mod.PDF_DIR.mkdir(parents=True)
+    for i in ids:
+        mod.append_csv({"id": i, "status_download": "sucesso"})
+        if com_pdf:
+            (mod.PDF_DIR / f"{i}.pdf").write_bytes(PDF)
+
+
 def test_df_passa_do_antigo_teto(ambiente, monkeypatch):
     mod = carregar("raspar_df")
     monkeypatch.setattr(mod, "get_title", lambda s, i: "")
-    monkeypatch.setattr(sys, "argv", ["raspador"])
     existentes = set(range(4790, 4803))
     # pré-registra os anteriores como já baixados para não varrer 933..4789
-    mod.PDF_DIR.mkdir(parents=True)
-    with open(mod.CSV_PATH, "w", encoding="utf-8", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=mod.CSV_FIELDS)
-        w.writeheader()
-        for i in range(mod.ID_MIN, 4790):
-            w.writerow({"id": i, "status_download": "sucesso"})
-            (mod.PDF_DIR / f"{i}.pdf").write_bytes(PDF)
+    df_semear(mod, range(mod.ID_MIN, 4790), com_pdf=True)
     code, _ = rodar(mod, monkeypatch, df_handler(existentes))
     assert code == 0
     assert linhas(mod)[-1]["id"] == "4802"
@@ -346,11 +357,7 @@ def test_df_passa_do_antigo_teto(ambiente, monkeypatch):
 def test_df_site_mudou_falha(ambiente, monkeypatch):
     mod = carregar("raspar_df")
     # CSV diz que 933 existe, mas agora nada devolve PDF (clone novo)
-    mod.PDF_DIR.mkdir(parents=True)
-    with open(mod.CSV_PATH, "w", encoding="utf-8", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=mod.CSV_FIELDS)
-        w.writeheader()
-        w.writerow({"id": mod.ID_MIN, "status_download": "sucesso"})
+    df_semear(mod, [mod.ID_MIN], com_pdf=False)
     assert rodar(mod, monkeypatch, df_handler(set()))[0] == 1
 
 

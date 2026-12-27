@@ -179,7 +179,7 @@ def load_already_downloaded() -> dict[str, str]:
 - Gravar uma linha nova só quando o status mudar (`erro` repetido não acumula linhas) e atualizar o dicionário depois de cada item
 - Parar depois de N erros seguidos (ex.: 20), para não insistir num portal fora do ar, e sair com código 1
   (exceção: `raspar_rn.py` só deixa de tentar PDFs depois de 3 respostas sem PDF seguidas e continua salvando os textos).
-  Erros definitivos da origem não contam para o disjuntor: no RJ, o link que responde 4xx (192 seguidos), pedido uma vez só; no MG, o item que já dava erro na rodada anterior (arquivos com erro 500 permanente)
+  Erros definitivos da origem não contam para o disjuntor: no RJ, o link que responde 4xx, pedido uma vez só; no MG, o item que já dava erro na rodada anterior (arquivos com erro 500 permanente)
 - Listagem vazia é site quebrado ou mudado, não acervo vazio: `log.error` e código 1 (no RJ, cada página de ano sem PDF; no DF, a busca que para antes do maior número já baixado)
 - Descartar ids repetidos ao montar a lista de itens
 - Append incremental ao CSV para minimizar perda em interrupção

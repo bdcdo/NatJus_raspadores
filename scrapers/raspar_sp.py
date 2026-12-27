@@ -59,14 +59,14 @@ def pdf_local_valido(filepath):
     return False
 
 
-def fetch_page(session, start):
+def fetch_page(session, start, length=PAGE_SIZE):
     """Busca uma página de resultados da API. Retorna (itens, total)."""
     for attempt in range(3):
         try:
             resp = session.post(SEARCH_URL, data={
                 "draw": 1,
                 "start": start,
-                "length": PAGE_SIZE,
+                "length": length,
                 "Cid": "",
                 "Doenca": "",
                 "TipoAcao": "",
@@ -194,7 +194,9 @@ def main():
     total = None
 
     while True:
-        items, reported_total = fetch_page(session, start)
+        items, reported_total = fetch_page(
+            session, start, min(PAGE_SIZE, args.limite) if args.limite else PAGE_SIZE
+        )
         if total is None:
             total = reported_total
             log.info("Total reportado pela API: %d registros", total)
@@ -215,8 +217,14 @@ def main():
         log.error("A API do TJSP não devolveu nenhum parecer (total informado: %d).", total)
         return 1
 
-    # Descarta ids repetidos (a paginação pode deslocar itens entre páginas)
-    itens = list({str(raw["Id"]): raw for raw in all_items}.values())
+    # Descarta ids repetidos (a paginação pode deslocar itens entre páginas),
+    # mantendo a primeira ocorrência
+    unicos = {}
+    for raw in all_items:
+        unicos.setdefault(str(raw["Id"]), raw)
+    if len(unicos) < len(all_items):
+        log.warning("%d ids repetidos descartados", len(all_items) - len(unicos))
+    itens = list(unicos.values())
     if args.limite:
         itens = itens[: args.limite]
     elif len(itens) != total:
@@ -257,7 +265,6 @@ def main():
             item["status_download"] = "erro"
             erros += 1
 
-        # Repetir o status de execuções anteriores não acrescenta linha
         if item["status_download"] != anterior:
             append_csv(item)
         status_anterior[item["id"]] = item["status_download"]

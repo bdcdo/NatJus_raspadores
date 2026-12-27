@@ -280,7 +280,6 @@ def main():
                 status = download_pdf(session, pdf_link, filepath)
                 entry["caminho_local"] = str(filepath) if status != "erro" else ""
             else:
-                # Sem link: a consulta falhou (None) ou o item não tem PDF ("")
                 status = "erro" if pdf_link is None else "sem_pdf"
             entry["status_download"] = status
             totals[status] += 1
@@ -298,7 +297,7 @@ def main():
             time.sleep(DELAY)
 
             # Item que já falhava antes não conta para o disjuntor: o TJMG tem
-            # arquivos que dão erro 500 sempre (74 seguidos na coleta de 26/12/2026)
+            # arquivos que dão erro 500 sempre, às dezenas em sequência
             if status != "erro":
                 erros_seguidos = 0
             elif anterior != "erro":

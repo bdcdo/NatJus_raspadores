@@ -127,14 +127,11 @@ def main():
     # Maior ID já baixado: se a busca parar antes dele, o site mudou ou caiu
     maior_conhecido = max(
         (int(i) for i, s in status_anterior.items() if s in ("sucesso", "ja_existia")),
-        default=None,
+        default=ID_MIN,
     )
     # Último ID que não veio vazio (com PDF, já baixado ou com erro de rede)
-    ultimo_alcancado = None
-    total_new = 0
-    total_skip = 0
-    total_miss = 0
-    total_erro = 0
+    ultimo_alcancado = ID_MIN - 1
+    totals = {"sucesso": 0, "pulado": 0, "sem_pdf": 0, "erro": 0}
     consecutive_miss = 0
     erros_seguidos = 0
     interrompido = False
@@ -154,7 +151,7 @@ def main():
 
         # O CSV é versionado e os PDFs não: sem o arquivo no disco, baixa de novo
         if anterior in ("sucesso", "ja_existia") and pdf_local_valido(PDF_DIR / f"{str_id}.pdf"):
-            total_skip += 1
+            totals["pulado"] += 1
             consecutive_miss = 0
             ultimo_alcancado = pdf_id
             continue
@@ -174,21 +171,17 @@ def main():
                     log.warning("  FALHA %s: %s", str_id, e)
                     status = "erro"
 
+        totals[status] += 1
+        titulo = ""
         if status != "sem_pdf":
             ultimo_alcancado = pdf_id
         if status == "sucesso":
             consecutive_miss = 0
             titulo = get_title(session, str_id)
-            total_new += 1
             label = f"{titulo[:55]}" if titulo else "(sem titulo)"
-            log.info("  [%d] %s -- %s", total_new + total_skip, str_id, label)
-        else:
-            titulo = ""
-            if status == "erro":
-                total_erro += 1
-            else:
-                total_miss += 1
-                consecutive_miss += 1
+            log.info("  [%d] %s -- %s", totals["sucesso"] + totals["pulado"], str_id, label)
+        elif status == "sem_pdf":
+            consecutive_miss += 1
 
         # O CSV só ganha linha quando o status muda; IDs nunca registrados que não
         # têm PDF (números não usados) ficam fora do CSV, como antes.
@@ -223,14 +216,11 @@ def main():
     log.info(
         "%s %d novos, %d ja baixados, %d IDs sem PDF, %d erros.",
         "Interrompido!" if interrompido else "Concluido!",
-        total_new, total_skip, total_miss, total_erro,
+        totals["sucesso"], totals["pulado"], totals["sem_pdf"], totals["erro"],
     )
     if interrompido:
         return 1
-    if not args.limite and (
-        ultimo_alcancado is None
-        or (maior_conhecido is not None and ultimo_alcancado < maior_conhecido)
-    ):
+    if not args.limite and ultimo_alcancado < maior_conhecido:
         log.error(
             "A busca terminou sem chegar ao maior ID ja baixado (%s); ultimo ID alcancado "
             "nesta rodada: %s. O endereco dos PDFs do TJDFT mudou ou o site caiu.",

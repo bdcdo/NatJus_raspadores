@@ -12,6 +12,7 @@ import logging
 import re
 import sys
 import time
+from datetime import date
 from pathlib import Path
 from urllib.parse import urljoin
 
@@ -216,6 +217,7 @@ def download_pdf(
             resp = session.get(url, timeout=TIMEOUT, stream=True)
             if 400 <= resp.status_code < 500:
                 log.warning(f"  HTTP {resp.status_code}, link quebrado na origem: {url}")
+                _ = resp.content  # lê o corpo para a conexão voltar ao pool
                 return "link_quebrado"
             resp.raise_for_status()
 
@@ -294,10 +296,12 @@ def main() -> int:
         log.error("A página hub não trouxe nenhum link de ano: o site mudou?")
         return 1
 
-    # Um ano sem nenhum PDF é listagem quebrada: desde 26/12/2026 as páginas de
-    # 2020 em diante mostram "Pasta ou arquivo inválido." no lugar da lista.
+    # Um ano passado sem nenhum PDF é listagem quebrada (as páginas de 2020 em
+    # diante chegaram a mostrar "Pasta ou arquivo inválido." no lugar da lista);
+    # o ano corrente pode estar vazio de verdade, em janeiro.
     anos_vazios = []
     por_arquivo = {}
+    repetidos = 0
     for year, url in year_urls:
         try:
             entries = parse_year_page(session, year, url)
@@ -305,14 +309,20 @@ def main() -> int:
             log.error(f"  {year}: {e}")
             entries = []
         time.sleep(DELAY)
-        if not entries:
+        if not entries and year >= date.today().year:
+            log.warning(f"  {year}: página sem nenhum PDF ({url})")
+        elif not entries:
             anos_vazios.append(year)
             log.error(f"  {year}: página sem nenhum PDF ({url})")
         # Descarta arquivos repetidos, mantendo a primeira ocorrência
         for entry in entries:
+            if entry["arquivo_local"] in por_arquivo:
+                repetidos += 1
             por_arquivo.setdefault(entry["arquivo_local"], entry)
         if args.limite and len(por_arquivo) >= args.limite:
             break
+    if repetidos:
+        log.warning(f"{repetidos} arquivos repetidos descartados")
     entries = list(por_arquivo.values())[: args.limite]
 
     totals = {"sucesso": 0, "ja_existia": 0, "erro": 0, "pulado": 0}
@@ -332,14 +342,13 @@ def main() -> int:
             continue
 
         status = download_pdf(session, entry["url_pdf"], filepath)
-        # Link quebrado (4xx, como os 911 links de 2019-2026 que dão 404) é erro
-        # definitivo da origem: fica como "erro" no CSV, mas não conta para o disjuntor
+        # Link quebrado (4xx) é erro definitivo da origem: fica como "erro" no
+        # CSV, mas não conta para o disjuntor, que mede site fora do ar
         link_quebrado = status == "link_quebrado"
         if link_quebrado:
             status = "erro"
         entry["status_download"] = status
         totals[status] += 1
-        # Repetir o status de execuções anteriores não acrescenta linha
         if status != anterior:
             append_csv(entry)
         status_anterior[filename] = status
@@ -361,7 +370,8 @@ def main() -> int:
             break
 
     log.info("=" * 60)
-    log.info("CONCLUÍDO!" if not (interrompido or anos_vazios) else "INCOMPLETO!")
+    incompleto = interrompido or bool(anos_vazios)
+    log.info("INCOMPLETO!" if incompleto else "CONCLUÍDO!")
     log.info(
         f"  Baixados: {totals['sucesso']} | "
         f"Já existiam: {totals['ja_existia']} | "
@@ -375,7 +385,7 @@ def main() -> int:
             f"Anos sem nenhum PDF na listagem: {anos_vazios}. A página do ano falhou, "
             "está quebrada ou o site mudou; os pareceres desses anos não foram coletados."
         )
-    return 1 if interrompido or anos_vazios else 0
+    return 1 if incompleto else 0
 
 
 if __name__ == "__main__":
