@@ -214,7 +214,7 @@ def main():
         if filepath:
             item["caminho_local"] = filepath
             item["nome_arquivo"] = nome_arquivo or ""
-            item["status_download"] = "ok"
+            item["status_download"] = "sucesso"
             append_csv(item)
             downloaded.add(item["id"])
             baixados += 1

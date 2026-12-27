@@ -147,7 +147,7 @@ def main():
             "titulo": titulo,
             "url_pdf": url_pdf,
             "caminho_local": filepath,
-            "status_download": "ok",
+            "status_download": "sucesso",
         }
         append_csv(row)
         downloaded[str_id] = row
