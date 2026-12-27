@@ -1,9 +1,12 @@
 """Testes do módulo comum (_acervo): política de falha, pedidos e CSV, sem rede."""
 
+import ast
+
 import _acervo
+import _trf4
 import pytest
 import requests
-from conftest import PDF, FakeSession, Resp
+from conftest import PDF, REPO, FakeSession, Resp
 
 
 @pytest.fixture(autouse=True)
@@ -119,3 +122,50 @@ def test_sessao_respeita_intervalo(monkeypatch):
     s.get("u")
     assert len(esperas) == 1 and 9 < esperas[0] <= 10
     assert s.headers["User-Agent"] == "teste"
+
+
+def test_limpar_e_gravar_arquivo(tmp_path):
+    assert _acervo.limpar(" a\xa0\xa0b\n\tc ") == "a b c"
+    assert _acervo.limpar(None) == ""
+    _acervo.gravar_arquivo(b"x", tmp_path / "a.txt")
+    assert (tmp_path / "a.txt").read_bytes() == b"x" and not list(tmp_path.glob("*.tmp"))
+
+
+@pytest.mark.parametrize("href,url", [
+    (" /trf4/upload/jfpr/2019/12/ÁCIDO ZOLEDRÔNICO.pdf ",
+     "https://www.trf4.jus.br/trf4/upload/jfpr/2019/12/%C3%81CIDO%20ZOLEDR%C3%94NICO.pdf"),
+    ("upload/jfpr/2020/05/Ca?psula.pdf",  # "?" é caractere perdido, não query string
+     "https://www.trf4.jus.br/trf4/upload/jfpr/2020/05/Ca%3Fpsula.pdf"),
+    ("upload/jfpr/2020/05/Ca\u0301psula.pdf",  # NFC
+     "https://www.trf4.jus.br/trf4/upload/jfpr/2020/05/C%C3%A1psula.pdf"),
+])
+def test_trf4_build_pdf_url(href, url):
+    assert _trf4.build_pdf_url(href) == url
+
+
+def test_trf4_id_nao_depende_da_correcao_da_url():
+    sem_correcao = _trf4.build_pdf_url("upload/jfpr/2020/05/NT 01 Ca?psula.pdf")
+    corrigida = sem_correcao.replace("%3F", "%CC%81")
+    assert _trf4.id_do_upload(sem_correcao) == _trf4.id_do_upload(corrigida) == "2020-05-nt_01_capsula"
+
+
+def funcoes(arquivo) -> dict[str, str]:
+    """Funções do módulo: nome -> argumentos e corpo sem a docstring, para achar cópias renomeadas."""
+    resultado = {}
+    for no in ast.parse(arquivo.read_text(encoding="utf-8")).body:
+        if isinstance(no, ast.FunctionDef):
+            corpo = no.body[1:] if ast.get_docstring(no) is not None else no.body
+            resultado[no.name] = ast.dump(no.args) + "".join(map(ast.dump, corpo))
+    return resultado
+
+
+def test_raspadores_nao_repetem_helpers():
+    """Helper repetido entre raspadores vai para _acervo.py ou _trf4.py (AGENTS.md)."""
+    pasta = REPO / "scrapers"
+    comuns = funcoes(pasta / "_acervo.py") | funcoes(pasta / "_trf4.py")
+    vistos = {corpo: f"_acervo/_trf4.{nome}" for nome, corpo in comuns.items()}
+    for arquivo in sorted(pasta.glob("raspar_*.py")):
+        for nome, corpo in funcoes(arquivo).items():
+            assert nome not in comuns, f"{arquivo.name} redefine {nome}, que já é comum"
+            assert corpo not in vistos, f"{arquivo.name}.{nome} repete {vistos[corpo]}"
+            vistos[corpo] = f"{arquivo.stem}.{nome}"

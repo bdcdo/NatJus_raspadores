@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 
 import requests
-from _acervo import ERRO, Base, Coleta, log, pedir
+from _acervo import ERRO, Base, Coleta, gravar_arquivo, limpar, log, pedir
 
 # --- Configuração ---
 
@@ -74,10 +74,6 @@ MESES = {
 }
 
 # --- Funções auxiliares ---
-
-
-def limpar(texto: str | None) -> str:
-    return re.sub(r"\s+", " ", texto or "").strip()
 
 
 def extrair_data(texto: str) -> str:
@@ -190,14 +186,11 @@ def montar_entrada(item: dict, texto: str) -> dict:
 
 
 def salvar_texto(texto: str, filepath: Path) -> bool:
-    """Grava o texto integral da nota (escrita atômica). Retorna se há arquivo."""
+    """Grava o texto integral da nota, se ainda não está no disco. Retorna se há arquivo."""
     if not texto.strip():
         return False
-    if filepath.exists() and filepath.stat().st_size > 0:
-        return True
-    tmp_path = filepath.with_suffix(".tmp")
-    tmp_path.write_text(texto, encoding="utf-8")
-    tmp_path.rename(filepath)
+    if not (filepath.exists() and filepath.stat().st_size > 0):
+        gravar_arquivo(texto.encode("utf-8"), filepath)
     return True
 
 

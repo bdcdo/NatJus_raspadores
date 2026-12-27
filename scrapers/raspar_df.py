@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 
 import requests
-from _acervo import BAIXADO, SEM_PDF, SUCESSO, Base, Coleta, log
+from _acervo import BAIXADO, SEM_PDF, Base, Coleta, log, pedir
 from bs4 import BeautifulSoup
 
 BASE_URL = "https://www.tjdft.jus.br/informacoes/notas-laudos-e-pareceres/natjus-df"
@@ -35,18 +35,17 @@ ID_MIN = 933
 MAX_SEM_PDF_SEGUIDOS = 100
 
 
-def get_title(session, pdf_id):
-    """Extrai o titulo do parecer via pagina /view."""
+def get_title(session, pdf_id, tentativas):
+    """Extrai o titulo do parecer via pagina /view (vazio se ela nao vier; ver README)."""
     try:
-        r = session.get(f"{BASE_URL}/{pdf_id}.pdf/view", timeout=15)
-        if r.status_code == 200 and "text/html" in r.headers.get("content-type", ""):
-            soup = BeautifulSoup(r.text, "html.parser")
-            h1 = soup.find("h1")
-            if h1:
-                return h1.get_text(strip=True)
-    except requests.RequestException:
-        pass
-    return ""
+        r = pedir(session, f"{BASE_URL}/{pdf_id}.pdf/view", timeout=15, tentativas=tentativas)
+    except requests.RequestException as e:
+        log.warning(f"  Titulo de {pdf_id} indisponivel: {e}")
+        return ""
+    if "text/html" not in r.headers.get("content-type", ""):
+        return ""
+    h1 = BeautifulSoup(r.text, "html.parser").find("h1")
+    return h1.get_text(strip=True) if h1 else ""
 
 
 def main() -> int:
@@ -81,8 +80,12 @@ def main() -> int:
                 "status_download": "",
             }
             status = coleta.obter(entrada, entrada["url_pdf"], timeout=60)
-            if status == SUCESSO:
-                entrada["titulo"] = get_title(coleta.sessao, str_id)
+            anterior = coleta.anterior(str_id)
+            if anterior.get("status_download") in BAIXADO:
+                # O título que o CSV já tem não é pedido de novo
+                entrada["titulo"] = anterior["titulo"]
+            elif status in BAIXADO:
+                entrada["titulo"] = get_title(coleta.sessao, str_id, coleta.tentativas(str_id))
 
         if status == SEM_PDF:
             sem_pdf_seguidos += 1

@@ -10,7 +10,7 @@ import shutil
 import _acervo
 import pytest
 import requests
-from conftest import PDF, Resp, carregar, linhas, rodar
+from conftest import PDF, FakeSession, Resp, carregar, linhas, rodar
 
 
 def status(mod):
@@ -286,7 +286,7 @@ def df_handler(existentes, fora=()):
 
 def test_df_retomada(ambiente, monkeypatch):
     mod = carregar("raspar_df")
-    monkeypatch.setattr(mod, "get_title", lambda s, i: f"t{i}")
+    monkeypatch.setattr(mod, "get_title", lambda s, i, t: f"t{i}")
     base = mod.ID_MIN
     existentes = {base, base + 2, base + 150}  # lacuna > 100 depois do 3º
     code, sess = rodar(mod, monkeypatch, df_handler(existentes, fora={base + 1}))
@@ -312,9 +312,34 @@ def test_df_retomada(ambiente, monkeypatch):
     assert code == 0 and len(linhas(mod)) == n and (mod.BASE.pdfs / f"{base}.pdf").exists()
 
 
+def test_df_titulo_com_retry(ambiente):
+    """O título vem da página /view com retry: uma falha passageira não o deixa vazio de vez."""
+    mod = carregar("raspar_df")
+    fila = [Resp(status=500), Resp(body=b"<html><h1> Nota 933 </h1></html>", ctype="text/html")]
+    sess = FakeSession(lambda u, k: fila.pop(0))
+    assert mod.get_title(sess, "933", 3) == "Nota 933"
+    assert len(sess.calls) == 2
+
+
+def test_df_titulo_de_pdf_ja_no_disco(ambiente, monkeypatch):
+    """O PDF que já estava no disco (`ja_existia`) também ganha título; o do CSV não é pedido de novo."""
+    mod = carregar("raspar_df")
+    pedidos = []
+    monkeypatch.setattr(mod, "get_title", lambda s, i, t: pedidos.append(i) or f"t{i}")
+    base = mod.ID_MIN
+    mod.BASE.pdfs.mkdir(parents=True)
+    (mod.BASE.pdfs / f"{base}.pdf").write_bytes(PDF)
+    rodar(mod, monkeypatch, df_handler({base}))
+    assert linhas(mod)[0]["titulo"] == f"t{base}" and pedidos == [str(base)]
+
+    shutil.rmtree(mod.BASE.pdfs)  # clone novo: baixa o PDF, mas o título vem do CSV
+    rodar(mod, monkeypatch, df_handler({base}))
+    assert pedidos == [str(base)]
+
+
 def test_df_lacunas_entram_no_csv(ambiente, monkeypatch):
     mod = carregar("raspar_df")
-    monkeypatch.setattr(mod, "get_title", lambda s, i: "")
+    monkeypatch.setattr(mod, "get_title", lambda s, i, t: "")
     base = mod.ID_MIN
     rodar(mod, monkeypatch, df_handler({base, base + 3}))
     assert status(mod) == [
@@ -325,7 +350,7 @@ def test_df_lacunas_entram_no_csv(ambiente, monkeypatch):
 def test_df_erro_nao_prova_lacuna(ambiente, monkeypatch):
     """Números sem PDF seguidos de um erro de rede não entram no CSV: podem ser o fim do acervo."""
     mod = carregar("raspar_df")
-    monkeypatch.setattr(mod, "get_title", lambda s, i: "")
+    monkeypatch.setattr(mod, "get_title", lambda s, i, t: "")
     base = mod.ID_MIN
     rodar(mod, monkeypatch, df_handler({base}, fora={base + 3}))
     assert status(mod) == [(str(base), "sucesso"), (str(base + 3), "erro")]
@@ -342,7 +367,7 @@ def df_semear(mod, ids, com_pdf):
 
 def test_df_passa_do_antigo_teto(ambiente, monkeypatch):
     mod = carregar("raspar_df")
-    monkeypatch.setattr(mod, "get_title", lambda s, i: "")
+    monkeypatch.setattr(mod, "get_title", lambda s, i, t: "")
     existentes = set(range(4790, 4803))
     # pré-registra os anteriores como já baixados para não varrer 933..4789
     df_semear(mod, range(mod.ID_MIN, 4790), com_pdf=True)

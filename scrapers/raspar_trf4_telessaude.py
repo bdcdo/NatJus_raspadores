@@ -29,16 +29,16 @@ from _acervo import (
     Base,
     Coleta,
     e_definitiva,
+    limpar,
     log,
     pedir,
 )
+from _trf4 import BASE_URL, conteudo_da_pagina
 from bs4 import BeautifulSoup
 
 # --- Configuração ---
 
-LISTA_URL = (
-    "https://www.trf4.jus.br/trf4/controlador.php?acao=pagina_visualizar&id_pagina=3574"
-)
+LISTA_URL = BASE_URL + "controlador.php?acao=pagina_visualizar&id_pagina=3574"
 ENATJUS_URL = "https://www.pje.jus.br/e-natjus/notaTecnica-dados.php"
 
 TIMEOUT_LISTA = 120  # a página da lista tem ~3 MB
@@ -84,10 +84,6 @@ RE_CID = re.compile(r"^\s*([A-Z]\d{2}(?:\.\d+)?)\s*-")
 # --- Funções auxiliares ---
 
 
-def limpa(texto: str) -> str:
-    return re.sub(r"\s+", " ", texto.replace("\xa0", " ")).strip()
-
-
 def extrai_id(href: str, texto_link: str) -> str:
     m = re.search(r"idNotaTecnica=(\d+)", href) or re.search(r"token=nt:(\d+):", href)
     if m:
@@ -100,7 +96,7 @@ def parse_paragrafo(p) -> dict:
     """Extrai data, diagnóstico e tecnologia do <p> de um item da lista."""
     for br in p.find_all("br"):
         br.replace_with("\n")
-    linhas = [limpa(linha) for linha in p.get_text().split("\n")]
+    linhas = [limpar(linha) for linha in p.get_text().split("\n")]
     linhas = [linha for linha in linhas[1:] if linha]  # a 1ª linha é o link
 
     campos = {}
@@ -125,11 +121,7 @@ def parse_paragrafo(p) -> dict:
 
 def parse_lista(session: requests.Session) -> list[dict]:
     """Baixa a página da lista e retorna um item por nota (sem repetir id)."""
-    log.info(f"Buscando lista: {LISTA_URL}")
-    resp = pedir(session, LISTA_URL, timeout=TIMEOUT_LISTA)
-    # O portal do TRF4 serve ISO-8859-1
-    soup = BeautifulSoup(resp.content.decode("iso-8859-1"), "html.parser")
-    conteudo = soup.find(id="divConteudo") or soup
+    conteudo = conteudo_da_pagina(session, LISTA_URL, timeout=TIMEOUT_LISTA)
 
     entries = []
     vistos = set()
@@ -140,7 +132,7 @@ def parse_lista(session: requests.Session) -> list[dict]:
         n_links += 1
         # Alguns hrefs trazem anotações internas depois de um TAB
         href = a["href"].split()[0]
-        titulo = limpa(a.get_text())
+        titulo = limpar(a.get_text())
         item_id = extrai_id(href, titulo)
         if not item_id or item_id in vistos:
             continue
@@ -190,11 +182,11 @@ def get_dados_enatjus(session: requests.Session, item_id: str, tentativas: int) 
 
     opt = soup.select_one("#txtCid option")
     if opt:
-        dados["cid_texto"] = limpa(opt.get_text())
+        dados["cid_texto"] = limpar(opt.get_text())
 
     # Tabela-resumo: Nota | Tecnologia | Conclusão | Status
     tbody = soup.find("tbody")
-    tds = [limpa(td.get_text()) for td in tbody.find_all("td")] if tbody else []
+    tds = [limpar(td.get_text()) for td in tbody.find_all("td")] if tbody else []
     if len(tds) >= 4:
         tipo, _, tec = tds[1].partition(" - ")
         dados["tipo_tecnologia"] = tipo

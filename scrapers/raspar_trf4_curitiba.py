@@ -11,17 +11,21 @@ Uso: uv run python scrapers/raspar_trf4_curitiba.py [--limite N] [--reconferir]
 
 import re
 import sys
-import unicodedata
 from pathlib import Path
-from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
+from urllib.parse import urlsplit
 
 import requests
-from _acervo import Base, Coleta, log, pedir
-from bs4 import BeautifulSoup
+from _acervo import Base, Coleta, log
+from _trf4 import (
+    BASE_URL,
+    ano_mes_do_upload,
+    build_pdf_url,
+    conteudo_da_pagina,
+    id_do_upload,
+)
 
 # --- Configuração ---
 
-BASE_URL = "https://www.trf4.jus.br/trf4/"
 LISTA_URL = BASE_URL + "controlador.php?acao=pagina_visualizar&id_pagina=2616"
 
 BASE = Base(
@@ -45,34 +49,6 @@ BASE = Base(
 # --- Funções auxiliares ---
 
 
-def build_pdf_url(href: str) -> str:
-    """Monta a URL absoluta do PDF, codificando o caminho em UTF-8.
-
-    Os nomes de arquivo têm acentos (ex.: ÁCIDO-ZOLEDRÔNICO.pdf) e o servidor
-    espera o caminho percent-encoded em UTF-8, não em ISO-8859-1.
-    """
-    parts = urlsplit(urljoin(BASE_URL, href.strip()))
-    path = quote(unicodedata.normalize("NFC", parts.path), safe="/%")
-    return urlunsplit((parts.scheme, parts.netloc, path, parts.query, ""))
-
-
-def slugify(text: str) -> str:
-    text = unicodedata.normalize("NFKD", text)
-    text = text.encode("ascii", "ignore").decode("ascii")
-    text = re.sub(r"[^A-Za-z0-9]+", "_", text).strip("_")
-    return text.lower()
-
-
-def id_do_upload(url: str) -> str:
-    """Id a partir da pasta AAAA/MM do upload e do nome do arquivo.
-
-    ".../upload/jfpr/2019/12/ABIRATERONA.pdf" -> "2019-12-abiraterona"
-    """
-    caminho = unquote(urlsplit(url).path).split("/upload/", 1)[-1]
-    partes = caminho.rsplit(".", 1)[0].split("/")[1:]  # sem a pasta do órgão (jfpr)
-    return "-".join(slugify(p) for p in partes)
-
-
 def split_titulo(titulo: str) -> tuple[str, str]:
     """Separa "Medicamento-para-Doença" em (tecnologia, doença)."""
     partes = re.split(r"-para-", titulo, maxsplit=1, flags=re.IGNORECASE)
@@ -86,12 +62,7 @@ def split_titulo(titulo: str) -> tuple[str, str]:
 
 def parse_lista(session: requests.Session) -> list[dict]:
     """Baixa a página da lista e retorna os itens (um por PDF)."""
-    log.info(f"Buscando lista: {LISTA_URL}")
-    resp = pedir(session, LISTA_URL)
-    # O portal do TRF4 serve ISO-8859-1
-    html = resp.content.decode("iso-8859-1")
-    soup = BeautifulSoup(html, "html.parser")
-    conteudo = soup.find(id="divConteudo") or soup
+    conteudo = conteudo_da_pagina(session, LISTA_URL)
 
     entries = []
     secao = ""
@@ -110,7 +81,6 @@ def parse_lista(session: requests.Session) -> list[dict]:
 
         titulo = a.get_text(strip=True) or stem
         tecnologia, doenca = split_titulo(titulo)
-        m = re.search(r"/upload/[^/]+/(\d{4})/(\d{2})/", url_pdf)
 
         entries.append(
             {
@@ -119,7 +89,7 @@ def parse_lista(session: requests.Session) -> list[dict]:
                 "tecnologia": tecnologia,
                 "doenca": doenca,
                 "secao": secao,
-                "ano_mes_upload": f"{m.group(1)}-{m.group(2)}" if m else "",
+                "ano_mes_upload": ano_mes_do_upload(url_pdf),
                 "url_origem": LISTA_URL,
                 "url_pdf": url_pdf,
                 "caminho_local": "",

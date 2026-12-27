@@ -14,7 +14,7 @@ import sys
 import unicodedata
 from itertools import product
 from pathlib import Path
-from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
+from urllib.parse import quote
 
 import requests
 from _acervo import (
@@ -24,15 +24,20 @@ from _acervo import (
     Base,
     Coleta,
     baixar_pdf,
+    limpar,
     log,
     pdf_local_valido,
-    pedir,
 )
-from bs4 import BeautifulSoup
+from _trf4 import (
+    BASE_URL,
+    ano_mes_do_upload,
+    build_pdf_url,
+    conteudo_da_pagina,
+    id_do_upload,
+)
 
 # --- Configuração ---
 
-BASE_URL = "https://www.trf4.jus.br/trf4/"
 LISTA_URL = BASE_URL + "controlador.php?acao=pagina_visualizar&id_pagina=2736"
 
 BASE = Base(
@@ -63,38 +68,8 @@ MAX_INTERROGACOES = 3
 # --- Funções auxiliares ---
 
 
-def build_pdf_url(href: str) -> str:
-    """Monta a URL absoluta do PDF, codificando o caminho em UTF-8.
-
-    O servidor espera o caminho percent-encoded em UTF-8, não em ISO-8859-1.
-    O href nunca tem query string: um "?" nele é caractere perdido no nome.
-    """
-    href = href.strip().replace("?", "%3F")
-    parts = urlsplit(urljoin(BASE_URL, href))
-    path = quote(parts.path, safe="/%")
-    return urlunsplit((parts.scheme, parts.netloc, path, "", ""))
-
-
-def slugify(text: str) -> str:
-    text = unicodedata.normalize("NFKD", text)
-    text = text.encode("ascii", "ignore").decode("ascii")
-    text = re.sub(r"[^A-Za-z0-9]+", "_", text).strip("_")
-    return text.lower()
-
-
-def id_do_upload(url_pdf: str) -> str:
-    """Id a partir da pasta AAAA/MM do upload e do nome do arquivo.
-
-    ".../upload/jfpr/2020/05/NT-01-Exemplo.pdf" -> "2020-05-nt_01_exemplo". O "?"
-    sai antes do slug, para o id não depender da correção da URL.
-    """
-    caminho = unquote(urlsplit(url_pdf).path).replace("?", "").split("/upload/", 1)[-1]
-    partes = caminho.rsplit(".", 1)[0].split("/")[1:]  # sem a pasta do órgão (jfpr)
-    return "-".join(slugify(p) for p in partes)
-
-
 def tecnologia_de(titulo: str) -> str:
-    return re.sub(r"[_\s]+", " ", titulo).strip()
+    return limpar(titulo.replace("_", " "))
 
 
 def resolve_interrogacoes(
@@ -131,12 +106,7 @@ def resolve_interrogacoes(
 
 def parse_lista(session: requests.Session) -> list[dict]:
     """Baixa a página da lista e retorna os itens (um por PDF)."""
-    log.info(f"Buscando lista: {LISTA_URL}")
-    resp = pedir(session, LISTA_URL)
-    # O portal do TRF4 serve ISO-8859-1
-    html = resp.content.decode("iso-8859-1")
-    soup = BeautifulSoup(html, "html.parser")
-    conteudo = soup.find(id="divConteudo") or soup
+    conteudo = conteudo_da_pagina(session, LISTA_URL)
 
     entries = []
     for el in conteudo.find_all("div", class_="wp-block-file"):
@@ -150,7 +120,6 @@ def parse_lista(session: requests.Session) -> list[dict]:
         titulo = a.get_text(strip=True) or stem
         url_pdf = build_pdf_url(href)
         m_nt = re.match(r"NT\s*0*(\d+)", stem, re.IGNORECASE)
-        m_data = re.search(r"upload/[^/]+/(\d{4})/(\d{2})/", href)
 
         entries.append(
             {
@@ -158,7 +127,7 @@ def parse_lista(session: requests.Session) -> list[dict]:
                 "numero_nota": m_nt.group(1) if m_nt else "",
                 "titulo": titulo,
                 "tecnologia": tecnologia_de(titulo),
-                "ano_mes_upload": f"{m_data.group(1)}-{m_data.group(2)}" if m_data else "",
+                "ano_mes_upload": ano_mes_do_upload(url_pdf),
                 "url_origem": LISTA_URL,
                 "url_pdf": url_pdf,
                 "caminho_local": "",
