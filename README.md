@@ -17,7 +17,7 @@ Este projeto automatiza a coleta desses documentos a partir das bases próprias 
 | Base | Tribunal | Documentos | PDFs baixados | Taxa de sucesso |
 |------|----------|------------|---------------|-----------------|
 | 🏛️ SP | TJSP | 24.370 | 24.369 | 99,99% |
-| 🏛️ RJ | TRF2 | 12.589 | 11.546 | 91,7% |
+| 🏛️ RJ | TRF2 | 12.550 | 11.639 | 92,7% |
 | 🏛️ TRF4 Telessaúde (inclui SC) | TRF4 / e-NatJus | 5.149 | 5.143 | 99,9% |
 | 🏛️ MG | TJMG | 4.735 | 4.637 | 97,9% |
 | 🏛️ DF | TJDFT | 3.272 | 3.272 | 100% |
@@ -26,7 +26,7 @@ Este projeto automatiza a coleta desses documentos a partir das bases próprias 
 | 🏛️ RR | TJRR | 199 | 199 | 100% |
 | 🏛️ TRF4 Curitiba | TRF4 | 54 | 54 | 100% |
 | 🏛️ TRF4 Londrina | TRF4 | 53 | 53 | 100% |
-| | **Total** | **45.613** | **43.989** | **96,4%** |
+| | **Total** | **53.384** | **51.817** | **97,1%** |
 
 Coleta das bases novas (CE, RN, RR e TRF4) em 23/12/2026; SP, RJ, MG e DF coletadas de novo em 26/12/2026.
 
@@ -55,6 +55,8 @@ Coleta das bases novas (CE, RN, RR e TRF4) em 23/12/2026; SP, RJ, MG e DF coleta
 | RR (TJRR) | notas anteriores à nº 1496 | o portal só publica as de 2025 em diante | pedido ao TJRR |
 | RR (TJRR) | texto dos PDFs | os PDFs são imagens, sem camada de texto | OCR |
 | SP (TJSP) | 1 PDF (id 776290920) | o anexo devolvido pela API não é PDF | nenhum pelo raspador |
+| RJ (TRF2) | lista de pareceres de 2020 em diante | as páginas de ano 2020-2026 do TRF2 mostram "Pasta ou arquivo inválido." desde 26/12/2026; `raspar_rj.py` lê 0 pareceres nesses anos e termina sem erro. Os PDFs desses anos foram baixados pelos links do CSV anterior, que continuam no ar, então pareceres novos publicados depois da coleta anterior não entraram | rodar `raspar_rj.py` quando o TRF2 consertar as páginas |
+| RJ (TRF2) | 911 PDFs | o link do PDF não devolve o arquivo; já era assim na coleta anterior | nenhum pelo raspador |
 | MG (TJMG) | 74 PDFs | o repositório do TJMG responde erro 500 ao pedir o arquivo | rodar `raspar_mg.py` de novo depois: ele volta a tentar os itens com erro |
 | MG (TJMG) | 24 documentos sem PDF | o item só tem Word, RTF ou a imagem da capa (JPEG); o raspador só aceita PDF | os 24 arquivos estão no Drive, em `mg_tjmg/outros/<uuid>.<ext>` |
 | SP, RJ, MG, DF | PDFs num clone novo | os raspadores antigos pulam tudo o que o CSV versionado marca como baixado, sem conferir se o PDF está no disco | rodar numa pasta sem o CSV, ou trazer os PDFs do Drive |
