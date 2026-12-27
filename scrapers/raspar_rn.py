@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 
 import requests
-from _acervo import ERRO, Base, Coleta, baixar_pdf, log, pedir
+from _acervo import ERRO, Base, Coleta, log, pedir
 
 # --- Configuração ---
 
@@ -42,29 +42,27 @@ PAGE_SIZE = 100
 # (servidor de PDFs fora do ar ou redirecionando para a home)
 MAX_NAO_PDF_SEGUIDOS = 3
 
-CSV_COLUMNS = [
-    "id",
-    "titulo",
-    "numero_nota",
-    "data_emissao",
-    "ano",
-    "cid",
-    "doenca",
-    "tipo_tecnologia",
-    "tecnologia",
-    "url_origem",
-    "url_api",
-    "url_pdf",
-    "caminho_local",
-    "caminho_texto",
-    "status_download",
-]
-
 BASE = Base(
     nome="JFRN",
     pasta=Path("output/rn_jfrn"),
     user_agent="NatJus-RN-Scraper/1.0 (pesquisa academica)",
-    colunas=CSV_COLUMNS,
+    colunas=[
+        "id",
+        "titulo",
+        "numero_nota",
+        "data_emissao",
+        "ano",
+        "cid",
+        "doenca",
+        "tipo_tecnologia",
+        "tecnologia",
+        "url_origem",
+        "url_api",
+        "url_pdf",
+        "caminho_local",
+        "caminho_texto",
+        "status_download",
+    ],
     nome_pdf="jfrn_{}.pdf".format,
 )
 TEXTO_DIR = BASE.pasta / "textos"
@@ -227,10 +225,7 @@ def main() -> int:
             continue
         # Aqui a resposta que não é PDF é o servidor inteiro redirecionando para a
         # home da JFRN, falha temporária: fica como erro, e não sem_pdf
-        status = baixar_pdf(
-            coleta.sessao, entry["url_pdf"], coleta.pdf(item_id),
-            tentativas=coleta.tentativas(item_id), nao_pdf=ERRO,
-        )
+        status = coleta.obter(entry, entry["url_pdf"], nao_pdf=ERRO)
         nao_pdf_seguidos = nao_pdf_seguidos + 1 if status == ERRO else 0
         if nao_pdf_seguidos == MAX_NAO_PDF_SEGUIDOS:
             log.warning(

@@ -68,13 +68,13 @@ def fetch_page(session: requests.Session, start: int, length: int) -> dict:
 
 def list_items(session: requests.Session, limite: int | None) -> list[dict]:
     """Lê a listagem numa requisição só e devolve os itens brutos."""
-    page = fetch_page(session, 0, min(PAGE_SIZE, limite) if limite else PAGE_SIZE)
+    page = fetch_page(session, 0, min(PAGE_SIZE, limite or PAGE_SIZE))
     total = int(page.get("recordsFiltered") or page.get("recordsTotal") or 0)
     log.info(f"Acervo informado pelo site: {total} notas técnicas")
-    # Descarta IDs repetidos, mantendo a primeira ocorrência
-    items = list({item["ID"]: item for item in page.get("data") or []}.values())
-    if not limite and len(items) != total:
-        log.warning(f"Listagem trouxe {len(items)} itens, site informa {total}")
+    items = page.get("data") or []
+    distintos = len({item["ID"] for item in items})
+    if not limite and distintos != total:
+        log.warning(f"Listagem trouxe {distintos} itens distintos, site informa {total}")
     return items
 
 

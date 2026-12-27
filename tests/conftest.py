@@ -10,7 +10,6 @@ import requests
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scrapers"))  # os raspadores importam o _acervo da própria pasta
-sys.path.insert(0, str(REPO / "tests"))
 
 import _acervo
 
@@ -51,14 +50,10 @@ class Resp:
             raise ValueError("sem JSON")
         return self._data
 
-    def close(self):
-        pass
-
 
 class FakeSession:
     def __init__(self, handler):
         self.handler = handler
-        self.headers = {}
         self.calls = []
 
     def request(self, method, url, **kw):
@@ -78,7 +73,6 @@ def linhas(mod):
 def ambiente(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr("time.sleep", lambda s: None)
-    monkeypatch.setattr(sys, "argv", ["raspador"])
     return tmp_path
 
 

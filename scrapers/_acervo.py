@@ -161,21 +161,24 @@ def baixar_pdf(
             with session.get(url, timeout=timeout, stream=True) as resp:
                 if falha_definitiva(resp.status_code):
                     log.warning(f"  HTTP {resp.status_code}, sem PDF na origem: {url}")
+                    _ = resp.content  # lê o corpo (curto) para a conexão voltar ao pool
                     return SEM_PDF
                 resp.raise_for_status()
+                pedacos = resp.iter_content(chunk_size=8192)
+                primeiro = next(pedacos, b"")
+                # Só o começo diz se é PDF: a página HTML não é baixada inteira
+                if not primeiro.startswith(b"%PDF"):
+                    log.warning(f"  A resposta não é PDF (final em {resp.url}): {url}")
+                    return nao_pdf
                 with open(tmp, "wb") as f:
-                    f.writelines(resp.iter_content(chunk_size=8192))
-                url_final = resp.url
+                    f.write(primeiro)
+                    f.writelines(pedacos)
         except requests.RequestException as e:
             tmp.unlink(missing_ok=True)
             log.warning(f"  Tentativa {tentativa}/{tentativas} falhou: {e}")
             if tentativa < tentativas:
                 time.sleep(2**tentativa)
             continue
-        if not pdf_local_valido(tmp):
-            tmp.unlink(missing_ok=True)
-            log.warning(f"  A resposta não é PDF (final em {url_final}): {url}")
-            return nao_pdf
         tmp.replace(caminho)
         return SUCESSO
     return ERRO
@@ -298,6 +301,14 @@ class Coleta:
             return pdf_local_valido(self.pdf(item_id))
         return status == SEM_PDF and not self.reconferir
 
+    def pular(self, item_id: str, posicao: str | None = None) -> bool:
+        """Marca a posição do item no log e diz se a retomada o pula (contado em `pulado`)."""
+        self.posicao = posicao or item_id
+        if self.resolvido(item_id):
+            self.totais["pulado"] += 1
+            return True
+        return False
+
     def itens(self, entradas: Iterable[dict], total: int | None = None) -> Iterator[dict]:
         """Os itens a processar: sem id repetido, até o `--limite`, sem os já resolvidos.
 
@@ -318,9 +329,7 @@ class Coleta:
             if self.limite and len(vistos) >= self.limite:
                 break
             vistos.add(item_id)
-            self.posicao = f"[{len(vistos)}/{total or '?'}] {item_id}"
-            if self.resolvido(item_id):
-                self.totais["pulado"] += 1
+            if self.pular(item_id, f"[{len(vistos)}/{total or '?'}] {item_id}"):
                 continue
             yield entrada
             if self.interrompido:
@@ -356,16 +365,21 @@ class Coleta:
                 "do ar. Interrompendo (rode de novo depois para retomar)."
             )
 
-    def baixar(self, entrada: dict, url: str, **kwargs) -> str:
-        """Baixa o PDF do item (`baixar_pdf`), registra e devolve o status; sem `url`, `sem_pdf`."""
-        item_id = entrada[self.base.coluna_id]
-        if not url:
-            self.registrar(entrada, SEM_PDF, tentou=False)
+    def obter(self, entrada: dict, url: str, **kwargs) -> str:
+        """Baixa o PDF do item (`baixar_pdf`) sem registrar e devolve o status.
+
+        O PDF já no disco é `ja_existia`, com ou sem `url`; sem `url`, `sem_pdf`.
+        """
+        caminho = self.pdf(entrada[self.base.coluna_id])
+        if not url and not pdf_local_valido(caminho):
             return SEM_PDF
-        status = baixar_pdf(
-            self.sessao, url, self.pdf(item_id), tentativas=self.tentativas(item_id), **kwargs
-        )
-        self.registrar(entrada, status)
+        tentativas = self.tentativas(entrada[self.base.coluna_id])
+        return baixar_pdf(self.sessao, url, caminho, tentativas=tentativas, **kwargs)
+
+    def baixar(self, entrada: dict, url: str, **kwargs) -> str:
+        """`obter` + `registrar`: baixa, registra e devolve o status."""
+        status = self.obter(entrada, url, **kwargs)
+        self.registrar(entrada, status, tentou=bool(url))
         return status
 
     def gravar(self, entrada: dict):

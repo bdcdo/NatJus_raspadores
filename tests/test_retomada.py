@@ -395,7 +395,7 @@ def test_rn_nao_pdf_fica_erro(ambiente, monkeypatch):
     ("raspar_trf4_londrina", "parse_lista"), ("raspar_trf4_telessaude", "parse_lista"),
     ("raspar_rn", "listar_notas"),
 ])
-def test_novos_lista_vazia_falha(ambiente, monkeypatch, nome, func):
+def test_lista_vazia_falha(ambiente, monkeypatch, nome, func):
     mod = carregar(nome)
     monkeypatch.setattr(mod, func, lambda *a, **k: [])
     assert rodar(mod, monkeypatch, lambda u, k: Resp())[0] == 1

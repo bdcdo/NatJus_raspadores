@@ -52,7 +52,9 @@ if __name__ == "__main__":
 | `baixar_pdf(session, url, caminho, ...)` | Download com retry, `.tmp` e renomeação, conferência de `%PDF`; devolve o status |
 | `gravar_pdf(conteudo, caminho)` | Grava um PDF que já veio em memória (base64 do TJSP) |
 | `Coleta.itens(entradas)` | Os itens a processar; aceita gerador (a listagem que pagina enquanto baixa, como no MG) |
-| `Coleta.baixar(entrada, url)` | `baixar_pdf` + `registrar`; sem URL, `sem_pdf` |
+| `Coleta.obter(entrada, url)` | `baixar_pdf` com o caminho e as tentativas do item, sem registrar (para a base que mexe na entrada antes) |
+| `Coleta.baixar(entrada, url)` | `obter` + `registrar`; sem URL, `sem_pdf` |
+| `Coleta.pular(id)` | Se a retomada pula o item (para a base que não usa `itens`, como o TJDFT) |
 | `Coleta.registrar(entrada, status)` | CSV (só se o status mudou), contagem, log e disjuntor |
 | `Coleta.falhar(motivo)` | Falha da rodada: o script termina com código 1 |
 | `Coleta.tentativas(id)` | 1 para o item que já estava com erro, 3 para os outros |

@@ -5,7 +5,6 @@ Usage:
 """
 
 import base64
-import binascii
 import json
 import sys
 from pathlib import Path
@@ -43,7 +42,7 @@ BASE = Base(
 )
 
 
-def fetch_page(session, start, length=PAGE_SIZE):
+def fetch_page(session, start, length):
     """Busca uma página de resultados da API. Retorna (itens, total)."""
     data = pedir(session, SEARCH_URL, metodo="POST", timeout=60, como_json=True, data={
         "draw": 1,
@@ -107,7 +106,7 @@ def baixar_anexo(session, doc_id, filepath, tentativas):
         return ERRO, ""
     try:
         pdf = base64.b64decode(conteudo)
-    except (ValueError, binascii.Error):
+    except ValueError:  # base64 inválido (binascii.Error é ValueError)
         pdf = b""
     if not gravar_pdf(pdf, filepath):
         log.warning("AVISO: o anexo de %s veio vazio ou não é PDF", doc_id)
@@ -123,7 +122,7 @@ def main() -> int:
     all_items = []
     start = 0
     total = None
-    length = min(PAGE_SIZE, coleta.limite) if coleta.limite else PAGE_SIZE
+    length = min(PAGE_SIZE, coleta.limite or PAGE_SIZE)
     while True:
         items, reported_total = fetch_page(coleta.sessao, start, length)
         if total is None:

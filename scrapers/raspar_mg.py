@@ -76,9 +76,6 @@ def get_pdf_link(session, item_uuid, tentativas):
     return ""
 
 
-# --- Main ---
-
-
 def buscar_pagina(session, page: int, size: int) -> dict:
     """Uma página da busca da coleção (o `searchResult` do DSpace)."""
     data = pedir(session, f"{BASE_URL}/discover/search/objects", como_json=True, params={
@@ -109,10 +106,13 @@ def objetos(resultado: dict) -> list[dict]:
     return resultado.get("_embedded", {}).get("objects", [])
 
 
+# --- Main ---
+
+
 def main() -> int:
     coleta = Coleta(BASE, __doc__)
     log.info(f"Coleção: {COLLECTION_UUID}")
-    size = min(PAGE_SIZE, coleta.limite) if coleta.limite else PAGE_SIZE
+    size = min(PAGE_SIZE, coleta.limite or PAGE_SIZE)
     try:
         primeira = buscar_pagina(coleta.sessao, 0, size)
     except requests.RequestException as e:
@@ -126,19 +126,18 @@ def main() -> int:
 
     def entradas():
         """As entradas, página a página: a busca segue enquanto os PDFs são baixados."""
-        resultado = primeira
-        for page in range(total_pages):
-            if page:
-                log.info(f"Buscando página {page}...")
-                try:
-                    resultado = buscar_pagina(coleta.sessao, page, size)
-                except requests.RequestException as e:
-                    coleta.falhar(f"Erro na página {page} da listagem: {e}")
-                    return
+        yield from map(montar_entrada, objetos(primeira))
+        for page in range(1, total_pages):
+            log.info(f"Buscando página {page}...")
+            try:
+                resultado = buscar_pagina(coleta.sessao, page, size)
+            except requests.RequestException as e:
+                coleta.falhar(f"Erro na página {page} da listagem: {e}")
+                return
             if not objetos(resultado):
                 log.warning(f"Página {page} veio vazia antes do fim informado ({total_pages} páginas)")
                 return
-            yield from (montar_entrada(obj) for obj in objetos(resultado))
+            yield from map(montar_entrada, objetos(resultado))
 
     for entry in coleta.itens(entradas(), total=total_elements):
         uuid = entry["uuid"]

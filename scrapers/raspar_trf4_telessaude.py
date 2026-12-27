@@ -24,14 +24,12 @@ from urllib.parse import urljoin
 
 import requests
 from _acervo import (
+    BAIXADO,
     ERRO,
-    SEM_PDF,
     Base,
     Coleta,
-    baixar_pdf,
     e_definitiva,
     log,
-    pdf_local_valido,
     pedir,
 )
 from bs4 import BeautifulSoup
@@ -235,26 +233,21 @@ def main() -> int:
 
     for entry in coleta.itens(entries):
         item_id = entry["id"]
-        tentativas = coleta.tentativas(item_id)
-        dados = get_dados_enatjus(coleta.sessao, item_id, tentativas)
+        dados = get_dados_enatjus(coleta.sessao, item_id, coleta.tentativas(item_id))
         if dados:
             completa_entry(entry, dados)
             entry["url_pdf"] = dados.get("url_pdf", "")
         if not entry["url_pdf"] and "token=nt:" in entry["url_nota"]:
             # Fallback: o próprio link da lista já é o PDF
             entry["url_pdf"] = entry["url_nota"]
-        entry["ano"] = entry["data_conclusao"][-4:] if entry["data_conclusao"] else ""
+        entry["ano"] = entry["data_conclusao"][-4:]
 
-        filepath = coleta.pdf(item_id)
-        if entry["url_pdf"] or pdf_local_valido(filepath):
-            status = baixar_pdf(coleta.sessao, entry["url_pdf"], filepath, tentativas=tentativas)
-        else:
-            status = SEM_PDF
+        status = coleta.obter(entry, entry["url_pdf"])
         if dados is None:
             # Sem a página do e-NatJus faltam CID, conclusão etc.: fica como
             # erro para a retomada buscar de novo (o PDF, se veio, fica no disco)
-            if pdf_local_valido(filepath):
-                entry["caminho_local"] = filepath.as_posix()
+            if status in BAIXADO:
+                entry["caminho_local"] = coleta.pdf(item_id).as_posix()
             status = ERRO
         coleta.registrar(entry, status)
     return coleta.concluir()

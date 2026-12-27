@@ -13,7 +13,7 @@ from pathlib import Path
 from urllib.parse import urljoin
 
 import requests
-from _acervo import SEM_PDF, SUCESSO, Base, Coleta, baixar_pdf, log, pedir
+from _acervo import SEM_PDF, SUCESSO, Base, Coleta, log, pedir
 from bs4 import BeautifulSoup
 
 # --- Configuração ---
@@ -191,25 +191,22 @@ def url_candidatas(url: str) -> list[str]:
     return [url, f"{base}/{corrigido}"]
 
 
-# --- Main ---
-
-
 def baixar_parecer(coleta: Coleta, entry: dict) -> str:
     """Baixa o parecer pelas URLs candidatas (`url_candidatas`) e devolve o status.
 
     A candidata seguinte só entra se a anterior respondeu sem PDF; a URL que
     serviu fica no CSV, para a proveniência dizer de onde o arquivo veio.
     """
-    nome = entry["arquivo_local"]
     for url in url_candidatas(entry["url_pdf"]):
-        status = baixar_pdf(
-            coleta.sessao, url, coleta.pdf(nome), tentativas=coleta.tentativas(nome)
-        )
+        status = coleta.obter(entry, url)
         if status != SEM_PDF:
             if status == SUCESSO:
                 entry["url_pdf"] = url
             break
     return status
+
+
+# --- Main ---
 
 
 def main() -> int:
@@ -223,6 +220,7 @@ def main() -> int:
     # o ano corrente pode estar vazio de verdade, em janeiro.
     anos_vazios = []
     entries = []
+    vistos = set()
     for year, url in year_urls:
         try:
             achados = parse_year_page(coleta.sessao, year, url)
@@ -234,7 +232,8 @@ def main() -> int:
             if year < date.today().year:
                 anos_vazios.append(year)
         entries += achados
-        if coleta.limite and len({e["arquivo_local"] for e in entries}) >= coleta.limite:
+        vistos.update(e["arquivo_local"] for e in achados)
+        if coleta.limite and len(vistos) >= coleta.limite:
             break
     if anos_vazios:
         coleta.falhar(

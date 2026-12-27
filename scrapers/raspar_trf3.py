@@ -76,47 +76,45 @@ COLUNAS_DATA_GERAL = {
     "data_nt_tj",
 }
 
-CSV_COLUMNS = [
-    "id",
-    "tipo_documento",
-    "titulo",
-    "url_pdf",
-    "caminho_local",
-    "status_download",
-    "id_painel",
-    "numero_processo",
-    "data_emissao",
-    "ano",
-    "numero_parecer",
-    "tecnologia",
-    "nome_comercial",
-    "doenca",
-    "cid",
-    "descricao_cid",
-    "resposta_tecnica",
-    "custo_medicacao",
-    "periodicidade",
-    "elaborador",
-    "anvisa",
-    "sus",
-    "situacao_processo",
-    "tutela",
-    "sentenca",
-    "recurso_2grau",
-    "data_solicitacao_vara",
-    "data_envio_complementacao",
-    "data_nt_tj",
-    "vara",
-    "processo_sei",
-    "obs_notas_complementares",
-    "url_origem",
-]
-
 BASE = Base(
     nome="TRF3",
     pasta=Path("output/trf3"),
     user_agent="NatJus-TRF3-Scraper/1.0 (pesquisa academica)",
-    colunas=CSV_COLUMNS,
+    colunas=[
+        "id",
+        "tipo_documento",
+        "titulo",
+        "url_pdf",
+        "caminho_local",
+        "status_download",
+        "id_painel",
+        "numero_processo",
+        "data_emissao",
+        "ano",
+        "numero_parecer",
+        "tecnologia",
+        "nome_comercial",
+        "doenca",
+        "cid",
+        "descricao_cid",
+        "resposta_tecnica",
+        "custo_medicacao",
+        "periodicidade",
+        "elaborador",
+        "anvisa",
+        "sus",
+        "situacao_processo",
+        "tutela",
+        "sentenca",
+        "recurso_2grau",
+        "data_solicitacao_vara",
+        "data_envio_complementacao",
+        "data_nt_tj",
+        "vara",
+        "processo_sei",
+        "obs_notas_complementares",
+        "url_origem",
+    ],
     nome_pdf=lambda item_id: safe_name(item_id) + ".pdf",
 )
 
@@ -354,7 +352,7 @@ def build_items(session: requests.Session) -> list[dict]:
             if url:
                 item_id += "-" + hashlib.sha1(url.encode()).hexdigest()[:8]
             data = ms_to_date(linha[col_data])
-            item = {c: "" for c in CSV_COLUMNS}
+            item = dict.fromkeys(BASE.colunas, "")
             item.update(metadados(id_painel, processo))
             assunto = " - ".join(x for x in (item["tecnologia"], item["doenca"]) if x)
             item.update({

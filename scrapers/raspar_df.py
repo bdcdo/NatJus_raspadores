@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 
 import requests
-from _acervo import BAIXADO, SEM_PDF, SUCESSO, Base, Coleta, baixar_pdf, log
+from _acervo import BAIXADO, SEM_PDF, SUCESSO, Base, Coleta, log
 from bs4 import BeautifulSoup
 
 BASE_URL = "https://www.tjdft.jus.br/informacoes/notas-laudos-e-pareceres/natjus-df"
@@ -69,10 +69,8 @@ def main() -> int:
 
     for pdf_id in ids:
         str_id = str(pdf_id)
-        coleta.posicao = str_id
         entrada = None
-        if coleta.resolvido(str_id):
-            coleta.totais["pulado"] += 1
+        if coleta.pular(str_id):
             status = coleta.status_anterior(str_id)
         else:
             entrada = {
@@ -82,10 +80,7 @@ def main() -> int:
                 "caminho_local": "",
                 "status_download": "",
             }
-            status = baixar_pdf(
-                coleta.sessao, entrada["url_pdf"], coleta.pdf(str_id),
-                tentativas=coleta.tentativas(str_id), timeout=60,
-            )
+            status = coleta.obter(entrada, entrada["url_pdf"], timeout=60)
             if status == SUCESSO:
                 entrada["titulo"] = get_title(coleta.sessao, str_id)
 
