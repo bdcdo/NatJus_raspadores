@@ -17,6 +17,7 @@ import argparse
 import csv
 import logging
 import re
+import sys
 import time
 from pathlib import Path
 
@@ -316,11 +317,15 @@ def main():
         log.warning(f"{len(entradas) - len(unicos)} ids repetidos descartados")
     entradas = list(unicos.values())
     log.info(f"Total de notas técnicas na listagem: {len(entradas)}")
+    if not entradas:
+        log.error("A listagem veio vazia: o portal do TJRR mudou ou está fora do ar.")
+        return 1
     if args.limite:
         entradas = entradas[: args.limite]
 
     totals = {"sucesso": 0, "ja_existia": 0, "erro": 0, "sem_pdf": 0, "pulado": 0}
     erros_seguidos = 0
+    interrompido = False
     for i, entry in enumerate(entradas, 1):
         rotulo = f"[{i}/{len(entradas)}] NT {entry['numero_parecer']} ({entry['id']})"
         anterior = status_anterior.get(entry["id"])
@@ -354,10 +359,11 @@ def main():
                 f"{erros_seguidos} erros seguidos; o portal do TJRR parece fora do ar. "
                 "Interrompendo (rode de novo depois para retomar)."
             )
+            interrompido = True
             break
 
     log.info("=" * 60)
-    log.info("CONCLUÍDO!")
+    log.info("INCOMPLETO!" if interrompido else "CONCLUÍDO!")
     log.info(
         f"  Baixados: {totals['sucesso']} | Já existiam: {totals['ja_existia']} | "
         f"Pulados (CSV): {totals['pulado']} | Erros: {totals['erro']} | "
@@ -366,7 +372,8 @@ def main():
     log.info(f"  Total processado: {sum(totals.values())}")
     log.info(f"  PDFs em: {PDF_DIR.resolve()}")
     log.info(f"  CSV em: {CSV_PATH.resolve()}")
+    return 1 if interrompido else 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

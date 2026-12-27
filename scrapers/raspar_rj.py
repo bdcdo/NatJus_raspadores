@@ -3,13 +3,16 @@
 Baixa todos os pareceres técnicos de:
 https://www10.trf2.jus.br/comite-estadual-de-saude-rj/nat-jus/pareceres/
 
-Uso: uv run python scrapers/raspar_rj.py
+Uso: uv run python scrapers/raspar_rj.py [--limite N]
 """
 
+import argparse
 import csv
 import logging
 import re
+import sys
 import time
+from datetime import date
 from pathlib import Path
 from urllib.parse import urljoin
 
@@ -27,6 +30,8 @@ CSV_PATH = OUTPUT_DIR / "metadados.csv"
 
 DELAY = 0.5
 MAX_RETRIES = 3
+# Interrompe a coleta após tantos erros seguidos (site fora do ar ou bloqueio)
+MAX_ERROS_SEGUIDOS = 20
 TIMEOUT = 30
 USER_AGENT = "NatJus-RJ-Scraper/1.0 (pesquisa academica)"
 
@@ -188,21 +193,32 @@ def parse_year_page(
 # --- Download ---
 
 
+def pdf_local_valido(filepath: Path) -> bool:
+    if filepath.exists() and filepath.stat().st_size > 0:
+        with open(filepath, "rb") as f:
+            return f.read(4) == b"%PDF"
+    return False
+
+
 def download_pdf(
     session: requests.Session, url: str, filepath: Path
 ) -> str:
-    """Baixa um PDF com retries. Retorna status: sucesso/erro/ja_existia."""
-    if filepath.exists() and filepath.stat().st_size > 0:
-        # Verificar magic bytes
-        with open(filepath, "rb") as f:
-            if f.read(4) == b"%PDF":
-                return "ja_existia"
+    """Baixa um PDF com retries. Retorna status: sucesso/erro/ja_existia/link_quebrado.
+
+    `link_quebrado` (resposta 4xx) é definitivo: não vale repetir o pedido.
+    """
+    if pdf_local_valido(filepath):
+        return "ja_existia"
 
     tmp_path = filepath.with_suffix(".tmp")
 
     for attempt in range(1, MAX_RETRIES + 1):
         try:
             resp = session.get(url, timeout=TIMEOUT, stream=True)
+            if 400 <= resp.status_code < 500:
+                log.warning(f"  HTTP {resp.status_code}, link quebrado na origem: {url}")
+                _ = resp.content  # lê o corpo para a conexão voltar ao pool
+                return "link_quebrado"
             resp.raise_for_status()
 
             with open(tmp_path, "wb") as f:
@@ -233,16 +249,12 @@ def download_pdf(
 # --- CSV ---
 
 
-def load_existing_csv() -> dict[str, dict]:
-    """Carrega CSV existente como dict por arquivo_local."""
+def load_already_downloaded() -> dict[str, str]:
+    """Último status registrado de cada arquivo_local no CSV (para retomada)."""
     if not CSV_PATH.exists():
         return {}
-    existing = {}
     with open(CSV_PATH, "r", encoding="utf-8-sig") as f:
-        reader = csv.DictReader(f)
-        for row in reader:
-            existing[row["arquivo_local"]] = row
-    return existing
+        return {row["arquivo_local"]: row["status_download"] for row in csv.DictReader(f)}
 
 
 def init_csv():
@@ -263,62 +275,118 @@ def append_csv(entry: dict):
 # --- Main ---
 
 
-def main():
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument(
+        "--limite", type=int, help="processa só os N primeiros pareceres (teste)"
+    )
+    args = parser.parse_args()
+
     PDF_DIR.mkdir(parents=True, exist_ok=True)
     init_csv()
 
-    existing = load_existing_csv()
+    status_anterior = load_already_downloaded()
 
     session = requests.Session()
     session.headers.update({"User-Agent": USER_AGENT})
 
     year_urls = get_year_urls(session)
     time.sleep(DELAY)
+    if not year_urls:
+        log.error("A página hub não trouxe nenhum link de ano: o site mudou?")
+        return 1
 
-    totals = {"sucesso": 0, "ja_existia": 0, "erro": 0}
-
+    # Um ano passado sem nenhum PDF é listagem quebrada (as páginas de 2020 em
+    # diante chegaram a mostrar "Pasta ou arquivo inválido." no lugar da lista);
+    # o ano corrente pode estar vazio de verdade, em janeiro.
+    anos_vazios = []
+    por_arquivo = {}
+    repetidos = 0
     for year, url in year_urls:
-        entries = parse_year_page(session, year, url)
+        try:
+            entries = parse_year_page(session, year, url)
+        except requests.RequestException as e:
+            log.error(f"  {year}: {e}")
+            entries = []
         time.sleep(DELAY)
+        if not entries and year >= date.today().year:
+            log.warning(f"  {year}: página sem nenhum PDF ({url})")
+        elif not entries:
+            anos_vazios.append(year)
+            log.error(f"  {year}: página sem nenhum PDF ({url})")
+        # Descarta arquivos repetidos, mantendo a primeira ocorrência
+        for entry in entries:
+            if entry["arquivo_local"] in por_arquivo:
+                repetidos += 1
+            por_arquivo.setdefault(entry["arquivo_local"], entry)
+        if args.limite and len(por_arquivo) >= args.limite:
+            break
+    if repetidos:
+        log.warning(f"{repetidos} arquivos repetidos descartados")
+    entries = list(por_arquivo.values())[: args.limite]
 
-        for i, entry in enumerate(entries, 1):
-            filename = entry["arquivo_local"]
+    totals = {"sucesso": 0, "ja_existia": 0, "erro": 0, "pulado": 0}
+    n = len(entries)
+    erros_seguidos = 0
+    interrompido = False
 
-            # Pular se já processado no CSV com sucesso
-            if filename in existing and existing[filename].get(
-                "status_download"
-            ) in ("sucesso", "ja_existia"):
-                totals["ja_existia"] += 1
-                log.info(
-                    f"  [{i}/{len(entries)}] {filename} — já processado"
-                )
-                continue
+    for i, entry in enumerate(entries, 1):
+        filename = entry["arquivo_local"]
+        filepath = PDF_DIR / filename
+        anterior = status_anterior.get(filename)
 
-            filepath = PDF_DIR / filename
-            status = download_pdf(session, entry["url_pdf"], filepath)
-            entry["status_download"] = status
-            totals[status] += 1
+        # O CSV é versionado e os PDFs não: sem o arquivo no disco, baixa de novo
+        if anterior in ("sucesso", "ja_existia") and pdf_local_valido(filepath):
+            totals["pulado"] += 1
+            log.info(f"  [{i}/{n}] {filename} — já processado")
+            continue
 
+        status = download_pdf(session, entry["url_pdf"], filepath)
+        # Link quebrado (4xx) é erro definitivo da origem: fica como "erro" no
+        # CSV, mas não conta para o disjuntor, que mede site fora do ar
+        link_quebrado = status == "link_quebrado"
+        if link_quebrado:
+            status = "erro"
+        entry["status_download"] = status
+        totals[status] += 1
+        if status != anterior:
             append_csv(entry)
-            log.info(f"  [{i}/{len(entries)}] {filename} — {status}")
+        status_anterior[filename] = status
+        log.info(f"  [{i}/{n}] {filename} — {status}")
 
-            if status != "ja_existia":
-                time.sleep(DELAY)
+        if status != "ja_existia":
+            time.sleep(DELAY)
+
+        if status != "erro":
+            erros_seguidos = 0
+        elif not link_quebrado:
+            erros_seguidos += 1
+        if erros_seguidos >= MAX_ERROS_SEGUIDOS:
+            log.error(
+                f"{erros_seguidos} erros seguidos; o site do TRF2 parece fora do ar. "
+                "Interrompendo (rode de novo depois para retomar)."
+            )
+            interrompido = True
+            break
 
     log.info("=" * 60)
-    log.info("CONCLUÍDO!")
+    incompleto = interrompido or bool(anos_vazios)
+    log.info("INCOMPLETO!" if incompleto else "CONCLUÍDO!")
     log.info(
         f"  Baixados: {totals['sucesso']} | "
         f"Já existiam: {totals['ja_existia']} | "
+        f"Pulados (CSV): {totals['pulado']} | "
         f"Erros: {totals['erro']}"
-    )
-    log.info(
-        f"  Total processado: "
-        f"{sum(totals.values())}"
     )
     log.info(f"  PDFs em: {PDF_DIR.resolve()}")
     log.info(f"  CSV em: {CSV_PATH.resolve()}")
+    if anos_vazios:
+        log.error(
+            f"Anos sem nenhum PDF na listagem: {anos_vazios}. A página do ano falhou, "
+            "está quebrada ou o site mudou; os pareceres desses anos não foram coletados."
+        )
+    return 1 if incompleto else 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

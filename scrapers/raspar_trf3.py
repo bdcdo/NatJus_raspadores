@@ -25,6 +25,7 @@ import hashlib
 import json
 import logging
 import re
+import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -486,11 +487,15 @@ def main():
         f"{sum(i['tipo_documento'] == 'nota_complementar' for i in items)} complementares), "
         f"{total_pdfs} com PDF"
     )
+    if not items:
+        log.error("A listagem veio vazia: o painel do TRF3 mudou ou está fora do ar.")
+        return 1
     if args.limite:
         items = items[: args.limite]
 
     totals = {"sucesso": 0, "ja_existia": 0, "erro": 0, "sem_pdf": 0, "pulado": 0}
     erros_seguidos = 0
+    interrompido = False
     for i, item in enumerate(items, 1):
         anterior = status_anterior.get(item["id"])
         filepath = PDF_DIR / f"{safe_name(item['id'])}.pdf"
@@ -522,10 +527,11 @@ def main():
                 f"{erros_seguidos} erros seguidos; www.trf3.jus.br parece fora do ar. "
                 "Interrompendo (rode de novo depois para retomar)."
             )
+            interrompido = True
             break
 
     log.info("=" * 60)
-    log.info("CONCLUÍDO!")
+    log.info("INCOMPLETO!" if interrompido else "CONCLUÍDO!")
     log.info(
         f"  Baixados: {totals['sucesso']} | Já existiam: {totals['ja_existia']} | "
         f"Pulados (CSV): {totals['pulado']} | Sem PDF: {totals['sem_pdf']} | "
@@ -533,7 +539,8 @@ def main():
     )
     log.info(f"  PDFs em: {PDF_DIR.resolve()}")
     log.info(f"  CSV em: {CSV_PATH.resolve()}")
+    return 1 if interrompido else 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

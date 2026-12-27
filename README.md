@@ -36,7 +36,7 @@ Coleta das bases novas (CE, RN, RR e TRF4) em 23/12/2026; SP, RJ, MG e DF coleta
 - **RN (JFRN):** o servidor de PDFs (`judsaude.jfrn.jus.br`) redireciona todo acesso para a página inicial da JFRN. O raspador guarda o texto integral de cada nota, que a API devolve, em `output/rn_jfrn/textos/`, fora do git porque traz nome de paciente e número de processo. Quando o servidor voltar, rodar de novo baixa os PDFs.
 - **SC (JFSC):** o portal antigo da JFSC redireciona para o TRF4, e as notas da JFSC estão na página "Notas Técnicas - Telessaúde e e-NatJus" do TRF4, coberta por `raspar_trf4_telessaude.py`.
 - **CE (TJCE):** a lista vem do endpoint da tabela do portal, sem captcha. O acervo parou em 11/2025, quando o NatJus-CE passou a atender pelo e-NatJus do CNJ.
-- **DF (TJDFT):** o raspador testa os números das notas em sequência. Em 26/12/2026, 596 números não devolveram PDF, contando os 100 seguidos que encerram a busca; o site não diz se são notas retiradas ou números nunca usados.
+- **DF (TJDFT):** o raspador testa os números das notas em sequência, a partir do 933, até achar 100 seguidos sem PDF. Na coleta de 26/12/2026 ele ainda parava num teto fixo, o nº 4800; entre 933 e 4800, 596 números não devolveram PDF, e o site não diz se são notas retiradas ou números nunca usados. Esses números ficam fora do CSV, então cada rodada os testa de novo.
 - **RR (TJRR):** os PDFs são imagens das páginas, sem camada de texto; para ler o conteúdo é preciso OCR.
 - **TRF4 Telessaúde:** os metadados vêm da lista do TRF4 e da página pública de cada nota no e-NatJus (CID, conclusão, tipo de tecnologia). O raspador não guarda idade, sexo nem cidade do paciente, que aparecem nessa página.
 - **Sites que recusam IP estrangeiro:** a página do TRF4 não respondeu a uma VM fora do Brasil; rode os raspadores do TRF4 de um IP brasileiro.
@@ -55,11 +55,11 @@ Coleta das bases novas (CE, RN, RR e TRF4) em 23/12/2026; SP, RJ, MG e DF coleta
 | RR (TJRR) | notas anteriores à nº 1496 | o portal só publica as de 2025 em diante | pedido ao TJRR |
 | RR (TJRR) | texto dos PDFs | os PDFs são imagens, sem camada de texto | OCR |
 | SP (TJSP) | 1 PDF (id 776290920) | o anexo devolvido pela API não é PDF | nenhum pelo raspador |
-| RJ (TRF2) | lista de pareceres de 2020 em diante | as páginas de ano 2020-2026 do TRF2 mostram "Pasta ou arquivo inválido." desde 26/12/2026; `raspar_rj.py` lê 0 pareceres nesses anos e termina sem erro. Os PDFs desses anos foram baixados pelos links do CSV anterior, que continuam no ar, então pareceres novos publicados depois da coleta anterior não entraram | rodar `raspar_rj.py` quando o TRF2 consertar as páginas |
-| RJ (TRF2) | 911 PDFs | o link do PDF não devolve o arquivo; já era assim na coleta anterior | nenhum pelo raspador |
+| RJ (TRF2) | lista de pareceres de 2020 em diante | as páginas de ano 2020-2026 do TRF2 mostram "Pasta ou arquivo inválido." desde 26/12/2026; `raspar_rj.py` coleta os outros anos e termina com erro (código 1), apontando os anos sem nenhum PDF. Os PDFs desses anos foram baixados pelos links do CSV anterior, que continuam no ar, então pareceres novos publicados depois da coleta anterior não entraram | rodar `raspar_rj.py` quando o TRF2 consertar as páginas |
+| RJ (TRF2) | 911 PDFs | o link do PDF não devolve o arquivo (404); já era assim na coleta anterior. Cada rodada tenta esses links de novo, com um pedido para cada | nenhum pelo raspador |
 | MG (TJMG) | 74 PDFs | o repositório do TJMG responde erro 500 ao pedir o arquivo | rodar `raspar_mg.py` de novo depois: ele volta a tentar os itens com erro |
 | MG (TJMG) | 24 documentos sem PDF | o item só tem Word, RTF ou a imagem da capa (JPEG); o raspador só aceita PDF | os 24 arquivos estão no Drive, em `mg_tjmg/outros/<uuid>.<ext>` |
-| SP, RJ, MG, DF | PDFs num clone novo | os raspadores antigos pulam tudo o que o CSV versionado marca como baixado, sem conferir se o PDF está no disco | rodar numa pasta sem o CSV, ou trazer os PDFs do Drive |
+| DF (TJDFT) | notas acima do nº 4800 | o raspador parava num teto fixo, o nº 4800; em 26/12/2026 os nºs 4801, 4802 e 4810 já devolviam PDF | rodar `raspar_df.py`: agora a busca só para depois de 100 números seguidos sem PDF |
 
 ### Onde estão os PDFs
 
@@ -95,7 +95,9 @@ uv run python scrapers/raspar_trf4_londrina.py
 uv run python scrapers/raspar_trf4_telessaude.py
 ```
 
-Todos os raspadores suportam **retomada automática**: se interrompidos, basta rodar novamente que continuam de onde pararam.
+Todos os raspadores suportam **retomada automática**: se interrompidos, basta rodar novamente que continuam de onde pararam. O CSV versionado não basta para pular um item: o raspador só pula o que está marcado como baixado **e** tem o PDF no disco, então num clone novo ele baixa os PDFs de novo (ou traga-os do Drive antes).
+
+Todos aceitam `--limite N` para testar com poucos itens. O script termina com código 1 quando a listagem vem vazia ou um pedido dela falha (site fora do ar ou com outra estrutura) e quando para depois de 20 erros seguidos. Listagem com menos itens do que o site informa só gera aviso.
 
 ---
 

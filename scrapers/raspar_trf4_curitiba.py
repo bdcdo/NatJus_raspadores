@@ -13,6 +13,7 @@ import argparse
 import csv
 import logging
 import re
+import sys
 import time
 import unicodedata
 from pathlib import Path
@@ -252,12 +253,16 @@ def main():
     if len(unicos) < len(entries):
         log.warning(f"{len(entries) - len(unicos)} ids repetidos descartados")
     entries = list(unicos.values())
+    if not entries:
+        log.error("A listagem veio vazia: a página do TRF4 mudou ou está fora do ar.")
+        return 1
     if args.limite:
         entries = entries[: args.limite]
 
     totals = {"sucesso": 0, "ja_existia": 0, "erro": 0, "pulado": 0}
     total = len(entries)
     erros_seguidos = 0
+    interrompido = False
 
     for i, entry in enumerate(entries, 1):
         anterior = status_anterior.get(entry["id"])
@@ -288,17 +293,19 @@ def main():
                 f"{erros_seguidos} erros seguidos; o site do TRF4 parece fora do ar. "
                 "Interrompendo (rode de novo depois para retomar)."
             )
+            interrompido = True
             break
 
     log.info("=" * 60)
-    log.info("CONCLUÍDO!")
+    log.info("INCOMPLETO!" if interrompido else "CONCLUÍDO!")
     log.info(
         f"  Baixados: {totals['sucesso']} | Já existiam: {totals['ja_existia']} | "
         f"Pulados (CSV): {totals['pulado']} | Erros: {totals['erro']}"
     )
     log.info(f"  PDFs em: {PDF_DIR.resolve()}")
     log.info(f"  CSV em: {CSV_PATH.resolve()}")
+    return 1 if interrompido else 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
