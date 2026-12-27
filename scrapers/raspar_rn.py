@@ -13,18 +13,15 @@ em 12/2026 esse host redirecionava todo acesso para a home da JFRN (também no
 navegador), então o script tenta o PDF e, de qualquer forma, guarda o texto
 integral em `textos/jfrn_<id>.txt`.
 
-Uso: uv run python scrapers/raspar_rn.py [--limite N]
+Uso: uv run python scrapers/raspar_rn.py [--limite N] [--reconferir]
 """
 
-import argparse
-import csv
-import logging
 import re
 import sys
-import time
 from pathlib import Path
 
 import requests
+from _acervo import ERRO, Base, Coleta, baixar_pdf, log, pedir
 
 # --- Configuração ---
 
@@ -40,19 +37,10 @@ API_TOKEN = (
     "6_quVm8Fyc4yXO3qeOIgfia0-7RnoDtJj0n6N_L-LdE"
 )
 
-OUTPUT_DIR = Path("output/rn_jfrn")
-PDF_DIR = OUTPUT_DIR / "pdfs"
-TEXTO_DIR = OUTPUT_DIR / "textos"
-CSV_PATH = OUTPUT_DIR / "metadados.csv"
-
 PAGE_SIZE = 100
 # Para de tentar PDFs na execução após tantos retornos seguidos que não são PDF
 # (servidor de PDFs fora do ar ou redirecionando para a home)
 MAX_NAO_PDF_SEGUIDOS = 3
-DELAY = 0.5
-MAX_RETRIES = 3
-TIMEOUT = 30
-USER_AGENT = "NatJus-RN-Scraper/1.0 (pesquisa academica)"
 
 CSV_COLUMNS = [
     "id",
@@ -72,19 +60,20 @@ CSV_COLUMNS = [
     "status_download",
 ]
 
+BASE = Base(
+    nome="JFRN",
+    pasta=Path("output/rn_jfrn"),
+    user_agent="NatJus-RN-Scraper/1.0 (pesquisa academica)",
+    colunas=CSV_COLUMNS,
+    nome_pdf="jfrn_{}.pdf".format,
+)
+TEXTO_DIR = BASE.pasta / "textos"
+
 MESES = {
     "janeiro": 1, "fevereiro": 2, "março": 3, "marco": 3, "abril": 4,
     "maio": 5, "junho": 6, "julho": 7, "agosto": 8, "setembro": 9,
     "outubro": 10, "novembro": 11, "dezembro": 12,
 }
-
-logging.basicConfig(
-    level=logging.INFO,
-    format="[%(asctime)s] %(levelname)s: %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S",
-)
-log = logging.getLogger(__name__)
-
 
 # --- Funções auxiliares ---
 
@@ -134,21 +123,6 @@ def extrair_numero_nota(texto: str) -> str:
 # --- Coleta ---
 
 
-def get_json_with_retry(
-    session: requests.Session, url: str, params: dict, headers: dict
-) -> dict:
-    for attempt in range(1, MAX_RETRIES + 1):
-        try:
-            resp = session.get(url, params=params, headers=headers, timeout=TIMEOUT)
-            resp.raise_for_status()
-            return resp.json()
-        except (requests.RequestException, ValueError) as e:
-            log.warning(f"  Tentativa {attempt}/{MAX_RETRIES} falhou para {url}: {e}")
-            if attempt < MAX_RETRIES:
-                time.sleep(2**attempt)
-    raise requests.RequestException(f"Falhou após {MAX_RETRIES} tentativas: {url}")
-
-
 def listar_notas(session: requests.Session, limite: int | None = None) -> list[dict]:
     """Percorre a API paginada e devolve os itens (com texto), ordenados por id.
 
@@ -168,7 +142,7 @@ def listar_notas(session: requests.Session, limite: int | None = None) -> list[d
             "doenca": "",
             "cid": "",
         }
-        dados = get_json_with_retry(session, API_URL, params, headers)
+        dados = pedir(session, API_URL, params=params, headers=headers, como_json=True)
         total = dados.get("totalElements")
         for item in dados.get("content") or []:
             itens[item["id"]] = item
@@ -179,7 +153,6 @@ def listar_notas(session: requests.Session, limite: int | None = None) -> list[d
         if dados.get("last", True) or (limite and len(itens) >= limite):
             break
         pagina += 1
-        time.sleep(DELAY)
 
     # A API não ordena os resultados; se a ordem mudar entre páginas, pode
     # faltar ou repetir item. Avisa para rodar de novo (a retomada cuida do resto).
@@ -218,49 +191,6 @@ def montar_entrada(item: dict, texto: str) -> dict:
 # --- Download / gravação ---
 
 
-def pdf_local_valido(filepath: Path) -> bool:
-    if filepath.exists() and filepath.stat().st_size > 0:
-        with open(filepath, "rb") as f:
-            return f.read(4) == b"%PDF"
-    return False
-
-
-def download_pdf(session: requests.Session, url: str, filepath: Path) -> str:
-    """Baixa um PDF com retries. Retorna status: sucesso/erro/ja_existia."""
-    if pdf_local_valido(filepath):
-        return "ja_existia"
-
-    tmp_path = filepath.with_suffix(".tmp")
-
-    for attempt in range(1, MAX_RETRIES + 1):
-        try:
-            resp = session.get(url, timeout=TIMEOUT, stream=True)
-            resp.raise_for_status()
-
-            with open(tmp_path, "wb") as f:
-                for chunk in resp.iter_content(chunk_size=8192):
-                    f.write(chunk)
-
-            with open(tmp_path, "rb") as f:
-                magic = f.read(4)
-
-            if magic != b"%PDF":
-                tmp_path.unlink(missing_ok=True)
-                log.warning(f"  Não veio PDF (final em {resp.url}): {url}")
-                return "erro"
-
-            tmp_path.rename(filepath)
-            return "sucesso"
-
-        except requests.RequestException as e:
-            log.warning(f"  Tentativa {attempt}/{MAX_RETRIES} falhou: {e}")
-            tmp_path.unlink(missing_ok=True)
-            if attempt < MAX_RETRIES:
-                time.sleep(2**attempt)
-
-    return "erro"
-
-
 def salvar_texto(texto: str, filepath: Path) -> bool:
     """Grava o texto integral da nota (escrita atômica). Retorna se há arquivo."""
     if not texto.strip():
@@ -273,104 +203,44 @@ def salvar_texto(texto: str, filepath: Path) -> bool:
     return True
 
 
-# --- CSV ---
-
-
-def setup():
-    PDF_DIR.mkdir(parents=True, exist_ok=True)
-    TEXTO_DIR.mkdir(parents=True, exist_ok=True)
-    if not CSV_PATH.exists():
-        with open(CSV_PATH, "w", encoding="utf-8-sig", newline="") as f:
-            csv.DictWriter(f, fieldnames=CSV_COLUMNS).writeheader()
-
-
-def load_already_downloaded() -> dict[str, str]:
-    """Último status registrado de cada id no CSV (para retomada)."""
-    if not CSV_PATH.exists():
-        return {}
-    with open(CSV_PATH, "r", encoding="utf-8-sig", newline="") as f:
-        return {row["id"]: row["status_download"] for row in csv.DictReader(f)}
-
-
-def append_csv(entry: dict):
-    with open(CSV_PATH, "a", encoding="utf-8-sig", newline="") as f:
-        csv.DictWriter(f, fieldnames=CSV_COLUMNS).writerow(entry)
-
-
 # --- Main ---
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--limite", type=int, default=None, help="processa só os N primeiros itens")
-    args = parser.parse_args()
-
-    setup()
-    status_anterior = load_already_downloaded()
-    log.info(f"Já registrados no CSV: {len(status_anterior)}")
-
-    session = requests.Session()
-    session.headers.update({"User-Agent": USER_AGENT})
-
-    itens = listar_notas(session, args.limite)
+def main() -> int:
+    coleta = Coleta(BASE, __doc__)
+    TEXTO_DIR.mkdir(parents=True, exist_ok=True)
+    itens = listar_notas(coleta.sessao, coleta.limite)
     log.info(f"Total na listagem: {len(itens)}")
     if not itens:
-        log.error("A listagem veio vazia: a API da JFRN mudou ou está fora do ar.")
-        return 1
+        coleta.falhar("A listagem veio vazia: a API da JFRN mudou ou está fora do ar.")
 
-    totals = {"sucesso": 0, "ja_existia": 0, "erro": 0, "pulado": 0}
+    textos = {str(item["id"]): item.get("textoParecer") or "" for item in itens}
     nao_pdf_seguidos = 0
-
-    for i, item in enumerate(itens, 1):
-        item_id = str(item["id"])
-        anterior = status_anterior.get(item_id)
-        filepath = PDF_DIR / f"jfrn_{item_id}.pdf"
-        # O CSV é versionado e os PDFs não: sem o arquivo, baixa de novo
-        if anterior in ("sucesso", "ja_existia") and pdf_local_valido(filepath):
-            totals["pulado"] += 1
-            log.info(f"  [{i}/{len(itens)}] {item_id} — já processado")
-            continue
-
-        texto = item.get("textoParecer") or ""
-        entry = montar_entrada(item, texto)
+    for entry in coleta.itens([montar_entrada(item, textos[str(item["id"])]) for item in itens]):
+        item_id = entry["id"]
         texto_path = TEXTO_DIR / f"jfrn_{item_id}.txt"
-        if salvar_texto(texto, texto_path):
+        if salvar_texto(textos[item_id], texto_path):
             entry["caminho_texto"] = texto_path.as_posix()
 
-        if nao_pdf_seguidos < MAX_NAO_PDF_SEGUIDOS:
-            status = download_pdf(session, entry["url_pdf"], filepath)
-            if status != "ja_existia":
-                time.sleep(DELAY)
-            nao_pdf_seguidos = nao_pdf_seguidos + 1 if status == "erro" else 0
-            if nao_pdf_seguidos == MAX_NAO_PDF_SEGUIDOS:
-                log.warning(
-                    f"{MAX_NAO_PDF_SEGUIDOS} tentativas seguidas sem PDF: os demais itens "
-                    "ficam com status 'erro' e só o texto integral (textos/) é salvo; "
-                    "quando o servidor voltar, rodar de novo baixa os PDFs"
-                )
-        else:
-            status = "erro"
-
-        entry["status_download"] = status
-        if status in ("sucesso", "ja_existia"):
-            entry["caminho_local"] = filepath.as_posix()
-        totals[status] += 1
-        # Repetir o erro de execuções anteriores não acrescenta linha
-        if status != anterior:
-            append_csv(entry)
-        status_anterior[item_id] = status
-        log.info(f"  [{i}/{len(itens)}] {item_id} — {status}")
-
-    log.info("=" * 60)
-    log.info("CONCLUÍDO!")
-    log.info(
-        f"  Baixados: {totals['sucesso']} | Já existiam: {totals['ja_existia']} | "
-        f"Pulados (CSV): {totals['pulado']} | Erros: {totals['erro']}"
-    )
-    log.info(f"  PDFs em: {PDF_DIR.resolve()}")
+        if nao_pdf_seguidos >= MAX_NAO_PDF_SEGUIDOS:
+            coleta.registrar(entry, ERRO, tentou=False)
+            continue
+        # Aqui a resposta que não é PDF é o servidor inteiro redirecionando para a
+        # home da JFRN, falha temporária: fica como erro, e não sem_pdf
+        status = baixar_pdf(
+            coleta.sessao, entry["url_pdf"], coleta.pdf(item_id),
+            tentativas=coleta.tentativas(item_id), nao_pdf=ERRO,
+        )
+        nao_pdf_seguidos = nao_pdf_seguidos + 1 if status == ERRO else 0
+        if nao_pdf_seguidos == MAX_NAO_PDF_SEGUIDOS:
+            log.warning(
+                f"{MAX_NAO_PDF_SEGUIDOS} tentativas seguidas sem PDF: os demais itens "
+                "ficam com status 'erro' e só o texto integral (textos/) é salvo; "
+                "quando o servidor voltar, rodar de novo baixa os PDFs"
+            )
+        coleta.registrar(entry, status)
     log.info(f"  Textos em: {TEXTO_DIR.resolve()}")
-    log.info(f"  CSV em: {CSV_PATH.resolve()}")
-    return 0
+    return coleta.concluir()
 
 
 if __name__ == "__main__":

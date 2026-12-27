@@ -5,60 +5,34 @@ para IDs a partir de 933. Este script itera pelos IDs ate encontrar
 100 seguidos sem PDF, baixa os PDFs e extrai o titulo de cada um via
 pagina /view.
 
+Os números sem PDF entre dois PDFs (notas retiradas ou números não usados)
+entram no CSV como `sem_pdf` e não são pedidos de novo (a não ser com
+`--reconferir`). Os 100 números depois do último PDF ficam fora do CSV:
+é ali que aparecem as notas novas, e cada rodada os testa de novo.
+
 Usage:
-    uv run python scrapers/raspar_df.py [--limite N]
+    uv run python scrapers/raspar_df.py [--limite N] [--reconferir]
 """
 
-import argparse
-import csv
 import itertools
-import logging
 import sys
-import time
 from pathlib import Path
 
 import requests
+from _acervo import BAIXADO, SEM_PDF, SUCESSO, Base, Coleta, baixar_pdf, log
 from bs4 import BeautifulSoup
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="[%(asctime)s] %(levelname)s: %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S",
-)
-log = logging.getLogger(__name__)
-
 BASE_URL = "https://www.tjdft.jus.br/informacoes/notas-laudos-e-pareceres/natjus-df"
-OUTPUT_DIR = Path("output/df_tjdft")
-PDF_DIR = OUTPUT_DIR / "pdfs"
-CSV_PATH = OUTPUT_DIR / "metadados.csv"
-CSV_FIELDS = ["id", "titulo", "url_pdf", "caminho_local", "status_download"]
+BASE = Base(
+    nome="TJDFT",
+    pasta=Path("output/df_tjdft"),
+    user_agent="NatJus-DF-Scraper/1.0 (pesquisa academica)",
+    codificacao="utf-8",
+    colunas=["id", "titulo", "url_pdf", "caminho_local", "status_download"],
+)
 ID_MIN = 933
 # A busca termina depois de tantos IDs seguidos sem PDF
 MAX_SEM_PDF_SEGUIDOS = 100
-# Interrompe a coleta após tantos erros seguidos (site fora do ar ou bloqueio)
-MAX_ERROS_SEGUIDOS = 20
-DELAY = 0.5
-
-
-def setup():
-    PDF_DIR.mkdir(parents=True, exist_ok=True)
-
-
-def load_already_downloaded():
-    """Último status de cada id no CSV, para retomar."""
-    status = {}
-    if CSV_PATH.exists():
-        with open(CSV_PATH, newline="", encoding="utf-8") as f:
-            for row in csv.DictReader(f):
-                status[row["id"]] = row["status_download"]
-    return status
-
-
-def pdf_local_valido(filepath):
-    if filepath.exists() and filepath.stat().st_size > 0:
-        with open(filepath, "rb") as f:
-            return f.read(4) == b"%PDF"
-    return False
 
 
 def get_title(session, pdf_id):
@@ -75,159 +49,75 @@ def get_title(session, pdf_id):
     return ""
 
 
-def download_pdf(session, pdf_id):
-    """Tenta baixar o PDF. Retorna (filepath, True) se OK, (None, False) se nao existe, ou levanta excecao."""
-    url = f"{BASE_URL}/{pdf_id}.pdf"
-    resp = session.get(url, timeout=60, stream=True)
-
-    if resp.status_code == 404:
-        resp.close()
-        return None
-
-    resp.raise_for_status()
-    ct = resp.headers.get("content-type", "")
-    if "pdf" not in ct:
-        resp.close()
-        return None
-
-    content = resp.content
-    if not content[:5].startswith(b"%PDF"):
-        return None
-
-    filepath = PDF_DIR / f"{pdf_id}.pdf"
-    tmp_path = filepath.with_suffix(".tmp")
-    tmp_path.write_bytes(content)
-    tmp_path.rename(filepath)
-    return str(filepath)
-
-
-def append_csv(row):
-    write_header = not CSV_PATH.exists()
-    with open(CSV_PATH, "a", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=CSV_FIELDS)
-        if write_header:
-            writer.writeheader()
-        writer.writerow(row)
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument(
-        "--limite", type=int, help="testa só os N primeiros IDs (teste)"
-    )
-    args = parser.parse_args()
-
-    setup()
-    status_anterior = load_already_downloaded()
-    session = requests.Session()
-    session.headers.update({
-        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-    })
-
+def main() -> int:
+    coleta = Coleta(BASE, __doc__)
     # Maior ID já baixado: se a busca parar antes dele, o site mudou ou caiu
     maior_conhecido = max(
-        (int(i) for i, s in status_anterior.items() if s in ("sucesso", "ja_existia")),
+        (int(i) for i, linha in coleta.registro.items() if linha["status_download"] in BAIXADO),
         default=ID_MIN,
     )
     # Último ID que não veio vazio (com PDF, já baixado ou com erro de rede)
     ultimo_alcancado = ID_MIN - 1
-    totals = {"sucesso": 0, "pulado": 0, "sem_pdf": 0, "erro": 0}
-    consecutive_miss = 0
-    erros_seguidos = 0
-    interrompido = False
-
-    log.info("Raspagem NatJus DF -- IDs a partir de %d", ID_MIN)
-    if status_anterior:
-        log.info("  %d IDs ja registrados no CSV, retomando.", len(status_anterior))
+    # Números sem PDF desde o último PDF: vão para o CSV quando aparece um PDF depois
+    lacunas: list[dict] = []
+    sem_pdf_seguidos = 0
+    log.info("IDs a partir de %d", ID_MIN)
 
     ids = itertools.count(ID_MIN)
-    if args.limite:
-        ids = itertools.islice(ids, args.limite)
+    if coleta.limite:
+        ids = itertools.islice(ids, coleta.limite)
 
     for pdf_id in ids:
         str_id = str(pdf_id)
-        anterior = status_anterior.get(str_id)
-        url_pdf = f"{BASE_URL}/{str_id}.pdf"
-
-        # O CSV é versionado e os PDFs não: sem o arquivo no disco, baixa de novo
-        if anterior in ("sucesso", "ja_existia") and pdf_local_valido(PDF_DIR / f"{str_id}.pdf"):
-            totals["pulado"] += 1
-            consecutive_miss = 0
-            ultimo_alcancado = pdf_id
-            continue
-
-        filepath = None
-        status = "sem_pdf"
-        for attempt in range(3):
-            try:
-                filepath = download_pdf(session, str_id)
-                if filepath:
-                    status = "sucesso"
-                break
-            except requests.RequestException as e:
-                if attempt < 2:
-                    time.sleep(2 ** (attempt + 1))
-                else:
-                    log.warning("  FALHA %s: %s", str_id, e)
-                    status = "erro"
-
-        totals[status] += 1
-        titulo = ""
-        if status != "sem_pdf":
-            ultimo_alcancado = pdf_id
-        if status == "sucesso":
-            consecutive_miss = 0
-            titulo = get_title(session, str_id)
-            label = f"{titulo[:55]}" if titulo else "(sem titulo)"
-            log.info("  [%d] %s -- %s", totals["sucesso"] + totals["pulado"], str_id, label)
-        elif status == "sem_pdf":
-            consecutive_miss += 1
-
-        # O CSV só ganha linha quando o status muda; IDs nunca registrados que não
-        # têm PDF (números não usados) ficam fora do CSV, como antes.
-        if status != anterior and (anterior or status != "sem_pdf"):
-            append_csv({
+        coleta.posicao = str_id
+        entrada = None
+        if coleta.resolvido(str_id):
+            coleta.totais["pulado"] += 1
+            status = coleta.status_anterior(str_id)
+        else:
+            entrada = {
                 "id": str_id,
-                "titulo": titulo,
-                "url_pdf": url_pdf,
-                "caminho_local": filepath or "",
-                "status_download": status,
-            })
-            status_anterior[str_id] = status
-
-        erros_seguidos = erros_seguidos + 1 if status == "erro" else 0
-        if erros_seguidos >= MAX_ERROS_SEGUIDOS:
-            log.error(
-                "%d erros seguidos; o site do TJDFT parece fora do ar. "
-                "Interrompendo (rode de novo depois para retomar).", erros_seguidos,
+                "titulo": "",
+                "url_pdf": f"{BASE_URL}/{str_id}.pdf",
+                "caminho_local": "",
+                "status_download": "",
+            }
+            status = baixar_pdf(
+                coleta.sessao, entrada["url_pdf"], coleta.pdf(str_id),
+                tentativas=coleta.tentativas(str_id), timeout=60,
             )
-            interrompido = True
-            break
+            if status == SUCESSO:
+                entrada["titulo"] = get_title(coleta.sessao, str_id)
 
-        if consecutive_miss >= MAX_SEM_PDF_SEGUIDOS:
+        if status == SEM_PDF:
+            sem_pdf_seguidos += 1
+            if entrada:
+                lacunas.append(entrada)
+        else:
+            sem_pdf_seguidos = 0
+            ultimo_alcancado = pdf_id
+            for lacuna in lacunas:
+                coleta.gravar(lacuna)
+            lacunas.clear()
+        if entrada:
+            coleta.registrar(entrada, status, gravar=status != SEM_PDF)
+
+        if coleta.interrompido:
+            break
+        if sem_pdf_seguidos >= MAX_SEM_PDF_SEGUIDOS:
             log.info(
-                "  %d IDs consecutivos sem PDF apos ID %d, encerrando.",
-                MAX_SEM_PDF_SEGUIDOS, pdf_id,
+                "  %d IDs consecutivos sem PDF apos ID %d, encerrando (ficam fora do CSV).",
+                MAX_SEM_PDF_SEGUIDOS, ultimo_alcancado,
             )
             break
 
-        time.sleep(DELAY)
-
-    log.info(
-        "%s %d novos, %d ja baixados, %d IDs sem PDF, %d erros.",
-        "Interrompido!" if interrompido else "Concluido!",
-        totals["sucesso"], totals["pulado"], totals["sem_pdf"], totals["erro"],
-    )
-    if interrompido:
-        return 1
-    if not args.limite and ultimo_alcancado < maior_conhecido:
-        log.error(
-            "A busca terminou sem chegar ao maior ID ja baixado (%s); ultimo ID alcancado "
-            "nesta rodada: %s. O endereco dos PDFs do TJDFT mudou ou o site caiu.",
-            maior_conhecido, ultimo_alcancado,
+    if not coleta.limite and not coleta.interrompido and ultimo_alcancado < maior_conhecido:
+        coleta.falhar(
+            f"A busca terminou sem chegar ao maior ID ja baixado ({maior_conhecido}); ultimo "
+            f"ID alcancado nesta rodada: {ultimo_alcancado}. O endereco dos PDFs do TJDFT "
+            "mudou ou o site caiu."
         )
-        return 1
-    return 0
+    return coleta.concluir()
 
 
 if __name__ == "__main__":

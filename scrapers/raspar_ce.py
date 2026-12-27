@@ -9,19 +9,16 @@ JSON com ID, título e URL direta do PDF e não exige token de reCAPTCHA (o
 plugin de reCAPTCHA do portal está carregado, mas sem formulários protegidos
 nesta página). Os PDFs ficam em `portal.tjce.jus.br/uploads/AAAA/MM/`.
 
-Uso: uv run python scrapers/raspar_ce.py [--limite N]
+Uso: uv run python scrapers/raspar_ce.py [--limite N] [--reconferir]
 """
 
-import argparse
-import csv
 import html
-import logging
 import re
 import sys
-import time
 from pathlib import Path
 
 import requests
+from _acervo import Base, Coleta, log, pedir
 
 # --- Configuração ---
 
@@ -33,74 +30,26 @@ AJAX_ACTION = "SS_Nota_Tecnica"
 # que tem empates, desloque itens entre páginas.
 PAGE_SIZE = 3000
 
-OUTPUT_DIR = Path("output/ce_tjce")
-PDF_DIR = OUTPUT_DIR / "pdfs"
-CSV_PATH = OUTPUT_DIR / "metadados.csv"
-
-DELAY = 0.5
-MAX_RETRIES = 3
-# Interrompe a coleta após tantos erros seguidos (site fora do ar ou bloqueio)
-MAX_ERROS_SEGUIDOS = 20
-TIMEOUT = 30
-USER_AGENT = "NatJus-CE-Scraper/1.0 (pesquisa academica)"
-
-CSV_COLUMNS = [
-    "id",
-    "titulo",
-    "tecnologia",
-    "ano",
-    "mes",
-    "url_pdf",
-    "url_origem",
-    "caminho_local",
-    "status_download",
-]
-
-logging.basicConfig(
-    level=logging.INFO,
-    format="[%(asctime)s] %(levelname)s: %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S",
+BASE = Base(
+    nome="TJCE",
+    pasta=Path("output/ce_tjce"),
+    user_agent="NatJus-CE-Scraper/1.0 (pesquisa academica)",
+    headers={"Referer": PAGE_URL},
+    colunas=[
+        "id",
+        "titulo",
+        "tecnologia",
+        "ano",
+        "mes",
+        "url_pdf",
+        "url_origem",
+        "caminho_local",
+        "status_download",
+    ],
 )
-log = logging.getLogger(__name__)
-
-
-# --- Setup / CSV ---
-
-
-def setup():
-    PDF_DIR.mkdir(parents=True, exist_ok=True)
-    if not CSV_PATH.exists():
-        with open(CSV_PATH, "w", encoding="utf-8-sig", newline="") as f:
-            csv.DictWriter(f, fieldnames=CSV_COLUMNS).writeheader()
-
-
-def load_already_downloaded() -> dict[str, str]:
-    """Último status registrado de cada id no CSV (para retomada)."""
-    if not CSV_PATH.exists():
-        return {}
-    with open(CSV_PATH, "r", encoding="utf-8-sig", newline="") as f:
-        return {row["id"]: row["status_download"] for row in csv.DictReader(f)}
-
-
-def append_csv(entry: dict):
-    with open(CSV_PATH, "a", encoding="utf-8-sig", newline="") as f:
-        csv.DictWriter(f, fieldnames=CSV_COLUMNS).writerow(entry)
 
 
 # --- Listagem ---
-
-
-def post_with_retry(session: requests.Session, url: str, data: dict) -> dict:
-    for attempt in range(1, MAX_RETRIES + 1):
-        try:
-            resp = session.post(url, data=data, timeout=TIMEOUT)
-            resp.raise_for_status()
-            return resp.json()
-        except (requests.RequestException, ValueError) as e:
-            log.warning(f"  Tentativa {attempt}/{MAX_RETRIES} falhou para {url}: {e}")
-            if attempt < MAX_RETRIES:
-                time.sleep(2**attempt)
-    raise requests.RequestException(f"Falhou após {MAX_RETRIES} tentativas: {url}")
 
 
 def fetch_page(session: requests.Session, start: int, length: int) -> dict:
@@ -114,7 +63,7 @@ def fetch_page(session: requests.Session, start: int, length: int) -> dict:
         "order[0][column]": 0,
         "order[0][dir]": "asc",
     }
-    return post_with_retry(session, AJAX_URL, data)
+    return pedir(session, AJAX_URL, metodo="POST", data=data, como_json=True)
 
 
 def list_items(session: requests.Session, limite: int | None) -> list[dict]:
@@ -165,133 +114,18 @@ def build_entry(item: dict) -> dict:
     }
 
 
-# --- Download ---
-
-
-def pdf_local_valido(filepath: Path) -> bool:
-    if filepath.exists() and filepath.stat().st_size > 0:
-        with open(filepath, "rb") as f:
-            return f.read(4) == b"%PDF"
-    return False
-
-
-def download_pdf(session: requests.Session, url: str, filepath: Path) -> str:
-    """Baixa um PDF com retries. Retorna status: sucesso/erro/ja_existia."""
-    if pdf_local_valido(filepath):
-        return "ja_existia"
-
-    tmp_path = filepath.with_suffix(".tmp")
-
-    for attempt in range(1, MAX_RETRIES + 1):
-        try:
-            resp = session.get(url, timeout=TIMEOUT, stream=True)
-            resp.raise_for_status()
-
-            with open(tmp_path, "wb") as f:
-                for chunk in resp.iter_content(chunk_size=8192):
-                    f.write(chunk)
-
-            with open(tmp_path, "rb") as f:
-                magic = f.read(4)
-
-            if magic != b"%PDF":
-                tmp_path.unlink(missing_ok=True)
-                log.warning(f"  Arquivo inválido (não é PDF): {url}")
-                return "erro"
-
-            tmp_path.rename(filepath)
-            return "sucesso"
-
-        except requests.RequestException as e:
-            log.warning(f"  Tentativa {attempt}/{MAX_RETRIES} falhou: {e}")
-            tmp_path.unlink(missing_ok=True)
-            if attempt < MAX_RETRIES:
-                time.sleep(2**attempt)
-
-    return "erro"
-
-
 # --- Main ---
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument(
-        "--limite", type=int, default=None,
-        help="processa só os N primeiros itens da listagem (para teste)",
-    )
-    args = parser.parse_args()
-
-    setup()
-    status_anterior = load_already_downloaded()
-    if status_anterior:
-        log.info(f"Retomada: {len(status_anterior)} itens já registrados no CSV")
-
-    session = requests.Session()
-    session.headers.update({
-        "User-Agent": USER_AGENT,
-        "Referer": PAGE_URL,
-    })
-
-    items = list_items(session, args.limite)
+def main() -> int:
+    coleta = Coleta(BASE, __doc__)
+    items = list_items(coleta.sessao, coleta.limite)
     if not items:
-        log.error("A listagem veio vazia: o endpoint do TJCE mudou ou está fora do ar.")
-        return 1
-    time.sleep(DELAY)
+        coleta.falhar("A listagem veio vazia: o endpoint do TJCE mudou ou está fora do ar.")
 
-    totals = {"sucesso": 0, "ja_existia": 0, "erro": 0, "sem_pdf": 0, "pulado": 0}
-    n = len(items)
-    erros_seguidos = 0
-    interrompido = False
-
-    for i, item in enumerate(items, 1):
-        entry = build_entry(item)
-        item_id = entry["id"]
-        anterior = status_anterior.get(item_id)
-        filepath = PDF_DIR / f"{item_id}.pdf"
-
-        # O CSV é versionado e os PDFs não: sem o arquivo, baixa de novo
-        if anterior in ("sucesso", "ja_existia") and pdf_local_valido(filepath):
-            totals["pulado"] += 1
-            log.info(f"  [{i}/{n}] {item_id} — já processado")
-            continue
-
-        if entry["url_pdf"]:
-            status = download_pdf(session, entry["url_pdf"], filepath)
-        else:
-            status = "sem_pdf"
-        entry["status_download"] = status
-        if status in ("sucesso", "ja_existia"):
-            entry["caminho_local"] = filepath.as_posix()
-        totals[status] += 1
-        # Repetir erro/sem_pdf de execuções anteriores não acrescenta linha
-        if status != anterior:
-            append_csv(entry)
-        status_anterior[item_id] = status
-        log.info(f"  [{i}/{n}] {item_id} — {status}")
-
-        if status in ("sucesso", "erro"):
-            time.sleep(DELAY)
-
-        erros_seguidos = erros_seguidos + 1 if status == "erro" else 0
-        if erros_seguidos >= MAX_ERROS_SEGUIDOS:
-            log.error(
-                f"{erros_seguidos} erros seguidos; o portal do TJCE parece fora do ar. "
-                "Interrompendo (rode de novo depois para retomar)."
-            )
-            interrompido = True
-            break
-
-    log.info("=" * 60)
-    log.info("INCOMPLETO!" if interrompido else "CONCLUÍDO!")
-    log.info(
-        f"  Baixados: {totals['sucesso']} | Já existiam: {totals['ja_existia']} | "
-        f"Pulados (CSV): {totals['pulado']} | Sem PDF: {totals['sem_pdf']} | "
-        f"Erros: {totals['erro']}"
-    )
-    log.info(f"  PDFs em: {PDF_DIR.resolve()}")
-    log.info(f"  CSV em: {CSV_PATH.resolve()}")
-    return 1 if interrompido else 0
+    for entry in coleta.itens([build_entry(item) for item in items]):
+        coleta.baixar(entry, entry["url_pdf"])
+    return coleta.concluir()
 
 
 if __name__ == "__main__":
