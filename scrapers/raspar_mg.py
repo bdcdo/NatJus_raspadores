@@ -55,14 +55,14 @@ def setup():
     PDF_DIR.mkdir(parents=True, exist_ok=True)
 
 
-def load_already_downloaded():
-    """Carrega os UUIDs já baixados do CSV; os que deram erro são tentados de novo."""
+def load_status():
+    """Último status de cada UUID no CSV, para retomar."""
     status = {}
     if CSV_PATH.exists():
         with open(CSV_PATH, "r", encoding="utf-8") as f:
             for row in csv.DictReader(f):
                 status[row["uuid"]] = row["status_download"]
-    return {u for u, s in status.items() if s in ("sucesso", "ja_existia")}
+    return status
 
 
 def fetch_with_retry(session, url, params=None):
@@ -167,7 +167,9 @@ def append_csv(entry):
 
 def main():
     setup()
-    downloaded = load_already_downloaded()
+    status_anterior = load_status()
+    # Só pula o que já foi baixado; os itens com erro ou sem PDF são tentados de novo.
+    downloaded = {u for u, s in status_anterior.items() if s in ("sucesso", "ja_existia")}
     session = requests.Session()
     session.headers.update({"User-Agent": USER_AGENT})
 
@@ -243,14 +245,16 @@ def main():
             if pdf_link:
                 filepath = PDF_DIR / f"{uuid}.pdf"
                 status = download_pdf(session, pdf_link, filepath)
-                entry["caminho_local"] = str(filepath) if status == "sucesso" else ""
+                entry["caminho_local"] = str(filepath) if status != "erro" else ""
                 entry["status_download"] = status
                 totals[status] += 1
             else:
                 entry["status_download"] = "sem_pdf"
                 totals["sem_pdf"] += 1
 
-            append_csv(entry)
+            # O CSV só ganha linha quando o status muda, para a nova tentativa não repetir erros.
+            if status_anterior.get(uuid) != entry["status_download"]:
+                append_csv(entry)
             downloaded.add(uuid)
             processed += 1
 
