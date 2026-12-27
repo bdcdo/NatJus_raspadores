@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 
 import requests
-from _acervo import BAIXADO, SEM_PDF, SUCESSO, Base, Coleta, log, pedir
+from _acervo import BAIXADO, SEM_PDF, Base, Coleta, log, pedir
 from bs4 import BeautifulSoup
 
 BASE_URL = "https://www.tjdft.jus.br/informacoes/notas-laudos-e-pareceres/natjus-df"
@@ -80,8 +80,11 @@ def main() -> int:
                 "status_download": "",
             }
             status = coleta.obter(entrada, entrada["url_pdf"], timeout=60)
-            if status == SUCESSO:
-                entrada["titulo"] = get_title(coleta.sessao, str_id)
+            if status in BAIXADO:
+                # O título que o CSV já tem não é pedido de novo
+                entrada["titulo"] = coleta.anterior(str_id).get("titulo") or get_title(
+                    coleta.sessao, str_id
+                )
 
         if status == SEM_PDF:
             sem_pdf_seguidos += 1

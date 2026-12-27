@@ -321,6 +321,22 @@ def test_df_titulo_com_retry(ambiente):
     assert len(sess.calls) == 2
 
 
+def test_df_titulo_de_pdf_ja_no_disco(ambiente, monkeypatch):
+    """O PDF que já estava no disco (`ja_existia`) também ganha título; o do CSV não é pedido de novo."""
+    mod = carregar("raspar_df")
+    pedidos = []
+    monkeypatch.setattr(mod, "get_title", lambda s, i: pedidos.append(i) or f"t{i}")
+    base = mod.ID_MIN
+    mod.BASE.pdfs.mkdir(parents=True)
+    (mod.BASE.pdfs / f"{base}.pdf").write_bytes(PDF)
+    rodar(mod, monkeypatch, df_handler({base}))
+    assert linhas(mod)[0]["titulo"] == f"t{base}" and pedidos == [str(base)]
+
+    shutil.rmtree(mod.BASE.pdfs)  # clone novo: baixa o PDF, mas o título vem do CSV
+    rodar(mod, monkeypatch, df_handler({base}))
+    assert pedidos == [str(base)]
+
+
 def test_df_lacunas_entram_no_csv(ambiente, monkeypatch):
     mod = carregar("raspar_df")
     monkeypatch.setattr(mod, "get_title", lambda s, i: "")
