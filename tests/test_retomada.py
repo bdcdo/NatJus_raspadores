@@ -113,7 +113,7 @@ def test_rj_retomada(ambiente, monkeypatch):
     # 2ª rodada: b continua com erro (sem linha nova); a e c são pulados sem pedido
     code, sess = rodar(mod, monkeypatch, rj_handler(estado))
     assert code == 0 and len(linhas(mod)) == 3
-    assert [c.rsplit("/", 1)[-1] for c in sess.calls] == ["b.pdf"] * 3  # 3 tentativas
+    assert [c.rsplit("/", 1)[-1] for c in sess.calls] == ["b.pdf"]  # 404 não é repetido
 
     # 3ª: b volta; só a mudança vira linha
     estado["b.pdf"] = "ok"
@@ -141,15 +141,39 @@ def test_rj_hub_vazio_falha(ambiente, monkeypatch):
     assert rodar(mod, monkeypatch, rj_handler({}))[0] == 1
 
 
-def test_rj_disjuntor_ignora_erros_antigos(ambiente, monkeypatch):
+def test_rj_link_quebrado_nao_dispara_disjuntor(ambiente, monkeypatch):
     mod = carregar("raspar_rj")
     nomes = [f"p{i}.pdf" for i in range(25)]
     rj_lista(mod, monkeypatch, {2019: nomes})
-    code, _ = rodar(mod, monkeypatch, rj_handler({}))
-    assert code == 1 and len(linhas(mod)) == 20  # parou no 20º erro novo
-    # Os 20 já registrados com erro não contam: segue até o fim (5 novos < 20)
-    code, _ = rodar(mod, monkeypatch, rj_handler({}))
+    code, sess = rodar(mod, monkeypatch, rj_handler({}))  # tudo 404
     assert code == 0 and len(linhas(mod)) == 25
+    assert len(sess.calls) == 25  # 4xx não é repetido
+
+
+def test_rj_fora_do_ar_dispara_disjuntor(ambiente, monkeypatch):
+    mod = carregar("raspar_rj")
+    nomes = [f"p{i}.pdf" for i in range(25)]
+    rj_lista(mod, monkeypatch, {2019: nomes})
+    rodar(mod, monkeypatch, rj_handler({}))  # 1ª rodada: todos com erro (404)
+
+    def fora(url, kw):
+        raise requests.ConnectionError("fora do ar")
+    code, _ = rodar(mod, monkeypatch, fora)
+    assert code == 1  # mesmo com os itens já marcados como erro
+
+
+def test_rj_ano_com_erro_http_segue(ambiente, monkeypatch):
+    mod = carregar("raspar_rj")
+    rj_lista(mod, monkeypatch, {2019: ["a.pdf"], 2020: ["c.pdf"]})
+    parse = mod.parse_year_page
+
+    def parse_falha(session, year, url):
+        if year == 2019:
+            raise requests.RequestException("500")
+        return parse(session, year, url)
+    monkeypatch.setattr(mod, "parse_year_page", parse_falha)
+    code, _ = rodar(mod, monkeypatch, rj_handler({"c.pdf": "ok"}))
+    assert code == 1 and [r["arquivo_local"] for r in linhas(mod)] == ["c.pdf"]
 
 
 # --- MG ---
@@ -188,6 +212,15 @@ def test_mg_retomada(ambiente, monkeypatch):
     rodar(mod, monkeypatch, h)
     assert (mod.PDF_DIR / "u1.pdf").exists() and (mod.PDF_DIR / "u2.pdf").exists()
     assert len(linhas(mod)) == 5
+
+
+def test_mg_disjuntor_ignora_erros_antigos(ambiente, monkeypatch):
+    mod = carregar("raspar_mg")
+    uuids = [f"u{i}" for i in range(25)]
+    h = mg_setup(mod, monkeypatch, uuids, {u: "https://x/falha" for u in uuids})
+    assert rodar(mod, monkeypatch, h)[0] == 1 and len(linhas(mod)) == 20
+    # Os 20 que já davam erro não contam: segue até o fim (5 novos < 20)
+    assert rodar(mod, monkeypatch, h)[0] == 0 and len(linhas(mod)) == 25
 
 
 def test_mg_lista_vazia_falha(ambiente, monkeypatch):

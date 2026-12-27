@@ -202,7 +202,10 @@ def pdf_local_valido(filepath: Path) -> bool:
 def download_pdf(
     session: requests.Session, url: str, filepath: Path
 ) -> str:
-    """Baixa um PDF com retries. Retorna status: sucesso/erro/ja_existia."""
+    """Baixa um PDF com retries. Retorna status: sucesso/erro/ja_existia/link_quebrado.
+
+    `link_quebrado` (resposta 4xx) é definitivo: não vale repetir o pedido.
+    """
     if pdf_local_valido(filepath):
         return "ja_existia"
 
@@ -211,6 +214,9 @@ def download_pdf(
     for attempt in range(1, MAX_RETRIES + 1):
         try:
             resp = session.get(url, timeout=TIMEOUT, stream=True)
+            if 400 <= resp.status_code < 500:
+                log.warning(f"  HTTP {resp.status_code}, link quebrado na origem: {url}")
+                return "link_quebrado"
             resp.raise_for_status()
 
             with open(tmp_path, "wb") as f:
@@ -293,7 +299,11 @@ def main() -> int:
     anos_vazios = []
     por_arquivo = {}
     for year, url in year_urls:
-        entries = parse_year_page(session, year, url)
+        try:
+            entries = parse_year_page(session, year, url)
+        except requests.RequestException as e:
+            log.error(f"  {year}: {e}")
+            entries = []
         time.sleep(DELAY)
         if not entries:
             anos_vazios.append(year)
@@ -322,6 +332,11 @@ def main() -> int:
             continue
 
         status = download_pdf(session, entry["url_pdf"], filepath)
+        # Link quebrado (4xx, como os 911 links de 2019-2026 que dão 404) é erro
+        # definitivo da origem: fica como "erro" no CSV, mas não conta para o disjuntor
+        link_quebrado = status == "link_quebrado"
+        if link_quebrado:
+            status = "erro"
         entry["status_download"] = status
         totals[status] += 1
         # Repetir o status de execuções anteriores não acrescenta linha
@@ -333,10 +348,9 @@ def main() -> int:
         if status != "ja_existia":
             time.sleep(DELAY)
 
-        # Item que já falhava antes (link quebrado na origem) não conta para o disjuntor
         if status != "erro":
             erros_seguidos = 0
-        elif anterior != "erro":
+        elif not link_quebrado:
             erros_seguidos += 1
         if erros_seguidos >= MAX_ERROS_SEGUIDOS:
             log.error(
@@ -358,8 +372,8 @@ def main() -> int:
     log.info(f"  CSV em: {CSV_PATH.resolve()}")
     if anos_vazios:
         log.error(
-            f"Anos sem nenhum PDF na listagem: {anos_vazios}. A página do ano está "
-            "quebrada ou o site mudou; os pareceres desses anos não foram coletados."
+            f"Anos sem nenhum PDF na listagem: {anos_vazios}. A página do ano falhou, "
+            "está quebrada ou o site mudou; os pareceres desses anos não foram coletados."
         )
     return 1 if interrompido or anos_vazios else 0
 

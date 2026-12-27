@@ -214,13 +214,13 @@ def main():
     if not all_items:
         log.error("A API do TJSP não devolveu nenhum parecer (total informado: %d).", total)
         return 1
-    if not args.limite and len(all_items) != total:
-        log.warning("A listagem trouxe %d itens, a API informa %d.", len(all_items), total)
 
     # Descarta ids repetidos (a paginação pode deslocar itens entre páginas)
     itens = list({str(raw["Id"]): raw for raw in all_items}.values())
     if args.limite:
         itens = itens[: args.limite]
+    elif len(itens) != total:
+        log.warning("A listagem trouxe %d itens distintos, a API informa %d.", len(itens), total)
 
     # Fase 2: baixar PDFs. O CSV é versionado e os PDFs não: um id marcado como
     # baixado, mas sem o PDF no disco, é baixado de novo.
@@ -262,11 +262,7 @@ def main():
             append_csv(item)
         status_anterior[item["id"]] = item["status_download"]
 
-        # Item que já falhava antes não conta para o disjuntor
-        if item["status_download"] != "erro":
-            erros_seguidos = 0
-        elif anterior != "erro":
-            erros_seguidos += 1
+        erros_seguidos = erros_seguidos + 1 if item["status_download"] == "erro" else 0
         if erros_seguidos >= MAX_ERROS_SEGUIDOS:
             log.error(
                 "%d erros seguidos; o site do TJSP parece fora do ar. "

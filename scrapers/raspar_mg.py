@@ -115,7 +115,7 @@ def get_pdf_link(session, item_uuid):
                     if bitstreams:
                         return bitstreams[0].get("_links", {}).get("content", {}).get(
                             "href"
-                        )
+                        ) or ""
     except requests.RequestException as e:
         log.warning(f"  Erro ao buscar PDF link para {item_uuid}: {e}")
         return None
@@ -297,7 +297,8 @@ def main():
             )
             time.sleep(DELAY)
 
-            # Item que já falhava antes não conta para o disjuntor
+            # Item que já falhava antes não conta para o disjuntor: o TJMG tem
+            # arquivos que dão erro 500 sempre (74 seguidos na coleta de 26/12/2026)
             if status != "erro":
                 erros_seguidos = 0
             elif anterior != "erro":

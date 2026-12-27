@@ -37,7 +37,7 @@ ID_MIN = 933
 MAX_SEM_PDF_SEGUIDOS = 100
 # Interrompe a coleta após tantos erros seguidos (site fora do ar ou bloqueio)
 MAX_ERROS_SEGUIDOS = 20
-DELAY = 0.3
+DELAY = 0.5
 
 
 def setup():
@@ -129,7 +129,8 @@ def main():
         (int(i) for i, s in status_anterior.items() if s in ("sucesso", "ja_existia")),
         default=None,
     )
-    ultimo_com_pdf = None
+    # Último ID que não veio vazio (com PDF, já baixado ou com erro de rede)
+    ultimo_alcancado = None
     total_new = 0
     total_skip = 0
     total_miss = 0
@@ -155,7 +156,7 @@ def main():
         if anterior in ("sucesso", "ja_existia") and pdf_local_valido(PDF_DIR / f"{str_id}.pdf"):
             total_skip += 1
             consecutive_miss = 0
-            ultimo_com_pdf = pdf_id
+            ultimo_alcancado = pdf_id
             continue
 
         filepath = None
@@ -173,9 +174,10 @@ def main():
                     log.warning("  FALHA %s: %s", str_id, e)
                     status = "erro"
 
+        if status != "sem_pdf":
+            ultimo_alcancado = pdf_id
         if status == "sucesso":
             consecutive_miss = 0
-            ultimo_com_pdf = pdf_id
             titulo = get_title(session, str_id)
             total_new += 1
             label = f"{titulo[:55]}" if titulo else "(sem titulo)"
@@ -200,11 +202,7 @@ def main():
             })
             status_anterior[str_id] = status
 
-        # ID que já falhava antes não conta para o disjuntor
-        if status != "erro":
-            erros_seguidos = 0
-        elif anterior != "erro":
-            erros_seguidos += 1
+        erros_seguidos = erros_seguidos + 1 if status == "erro" else 0
         if erros_seguidos >= MAX_ERROS_SEGUIDOS:
             log.error(
                 "%d erros seguidos; o site do TJDFT parece fora do ar. "
@@ -220,8 +218,7 @@ def main():
             )
             break
 
-        if status == "sucesso":
-            time.sleep(DELAY)
+        time.sleep(DELAY)
 
     log.info(
         "%s %d novos, %d ja baixados, %d IDs sem PDF, %d erros.",
@@ -231,13 +228,13 @@ def main():
     if interrompido:
         return 1
     if not args.limite and (
-        ultimo_com_pdf is None
-        or (maior_conhecido is not None and ultimo_com_pdf < maior_conhecido)
+        ultimo_alcancado is None
+        or (maior_conhecido is not None and ultimo_alcancado < maior_conhecido)
     ):
         log.error(
-            "A busca terminou sem chegar ao maior ID ja baixado (%s); ultimo ID com PDF "
+            "A busca terminou sem chegar ao maior ID ja baixado (%s); ultimo ID alcancado "
             "nesta rodada: %s. O endereco dos PDFs do TJDFT mudou ou o site caiu.",
-            maior_conhecido, ultimo_com_pdf,
+            maior_conhecido, ultimo_alcancado,
         )
         return 1
     return 0
