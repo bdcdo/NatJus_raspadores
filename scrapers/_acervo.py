@@ -8,7 +8,7 @@ módulo faz o resto, com as mesmas regras em todas as bases (ver AGENTS.md):
 - a retomada pula o id baixado (`sucesso`/`ja_existia`) cujo PDF está no disco
   (o CSV vai para o git, os PDFs não) e o id `sem_pdf`, que só volta à fila
   com `--reconferir`;
-- resposta 4xx (menos 408 e 429) e resposta que não é PDF são falhas
+- resposta 4xx (menos 401, 403, 407, 408 e 429) e resposta que não é PDF são falhas
   definitivas do item: `sem_pdf`, com um pedido só;
 - erro 5xx ou de rede é `erro`: três tentativas com espera crescente, ou uma
   só se o item já estava com erro;
@@ -69,9 +69,14 @@ class Sessao(requests.Session):
             self._ultimo = time.monotonic()
 
 
+# 4xx que não falam do item: bloqueio ou autenticação (401, 403, 407), que pode
+# atingir a coleta inteira e precisa contar no disjuntor, e pedido de espera (408, 429)
+NAO_DEFINITIVAS = {401, 403, 407, 408, 429}
+
+
 def falha_definitiva(status_code: int) -> bool:
-    """4xx é a resposta da origem sobre o item, e repetir não a muda; 408 e 429 pedem nova tentativa."""
-    return 400 <= status_code < 500 and status_code not in (408, 429)
+    """4xx é a resposta da origem sobre o item, e repetir não a muda (salvo `NAO_DEFINITIVAS`)."""
+    return 400 <= status_code < 500 and status_code not in NAO_DEFINITIVAS
 
 
 def e_definitiva(erro: Exception) -> bool:
@@ -226,6 +231,13 @@ def criar_sessao(base: Base) -> requests.Session:
 # --- Coleta ---
 
 
+def _positivo(valor: str) -> int:
+    n = int(valor)
+    if n < 1:
+        raise argparse.ArgumentTypeError("o limite precisa ser 1 ou mais")
+    return n
+
+
 class Coleta:
     """Uma rodada de coleta de uma base: argumentos, retomada, registro e saída.
 
@@ -242,7 +254,9 @@ class Coleta:
 
     def __init__(self, base: Base, descricao: str, argv: list[str] | None = None):
         parser = argparse.ArgumentParser(description=descricao.strip().splitlines()[0])
-        parser.add_argument("--limite", type=int, help="processa só os N primeiros itens (teste)")
+        parser.add_argument(
+            "--limite", type=_positivo, help="processa só os N primeiros itens (teste)"
+        )
         parser.add_argument(
             "--reconferir", action="store_true",
             help="pede de novo os itens registrados como sem_pdf",

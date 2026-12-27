@@ -141,7 +141,7 @@ def test_rj_ano_com_erro_http_segue(ambiente, monkeypatch):
 
 
 def mg_setup(mod, monkeypatch, uuids, links, pedidos_link=None):
-    def get_pdf_link(session, uuid):
+    def get_pdf_link(session, uuid, tentativas):
         if pedidos_link is not None:
             pedidos_link.append(uuid)
         return links[uuid]
@@ -225,20 +225,25 @@ def sp_setup(mod, monkeypatch, ids, estado):
             return Resp(data={"ListaRetorno": json.dumps(inner)})
         if estado.get(i) == "404":
             return Resp(status=404)
+        if estado.get(i) == "envelope":
+            return Resp(data={"Sucesso": False, "Mensagem": "erro interno"})
         return Resp(status=500)
     return h
 
 
 def test_sp_retomada(ambiente, monkeypatch):
     mod = carregar("raspar_sp")
-    estado = {1: "ok", 2: "erro", 3: "nao_pdf", 4: "404"}
-    h = sp_setup(mod, monkeypatch, [1, 2, 1, 3, 4], estado)
+    estado = {1: "ok", 2: "erro", 3: "nao_pdf", 4: "404", 5: "envelope"}
+    h = sp_setup(mod, monkeypatch, [1, 2, 1, 3, 4, 5], estado)
     assert rodar(mod, monkeypatch, h)[0] == 0
-    assert status(mod) == [("1", "sucesso"), ("2", "erro"), ("3", "sem_pdf"), ("4", "sem_pdf")]
+    assert status(mod) == [
+        ("1", "sucesso"), ("2", "erro"), ("3", "sem_pdf"), ("4", "sem_pdf"), ("5", "erro")]
+    estado[5] = "404"
     assert linhas(mod)[0]["nome_arquivo"] == "1.pdf"
 
     _, sess = rodar(mod, monkeypatch, h)
-    assert len(linhas(mod)) == 4 and sess.calls == [mod.ANEXO_URL + "2"]  # uma tentativa
+    assert sess.calls == [mod.ANEXO_URL + "2", mod.ANEXO_URL + "5"]  # uma tentativa cada
+    assert len(linhas(mod)) == 6
 
     estado[2] = "ok"
     rodar(mod, monkeypatch, h)
@@ -246,7 +251,8 @@ def test_sp_retomada(ambiente, monkeypatch):
 
     shutil.rmtree(mod.BASE.pdfs)
     _, sess = rodar(mod, monkeypatch, h)
-    assert len(sess.calls) == 2 and len(linhas(mod)) == 5
+    assert len(sess.calls) == 2 and len(linhas(mod)) == 7
+    assert linhas(mod)[0]["nome_arquivo"] == "1.pdf"
     assert not list(mod.BASE.pdfs.glob("*.tmp"))
 
 
@@ -314,6 +320,15 @@ def test_df_lacunas_entram_no_csv(ambiente, monkeypatch):
     assert status(mod) == [
         (str(base), "sucesso"), (str(base + 1), "sem_pdf"),
         (str(base + 2), "sem_pdf"), (str(base + 3), "sucesso")]
+
+
+def test_df_erro_nao_prova_lacuna(ambiente, monkeypatch):
+    """Números sem PDF seguidos de um erro de rede não entram no CSV: podem ser o fim do acervo."""
+    mod = carregar("raspar_df")
+    monkeypatch.setattr(mod, "get_title", lambda s, i: "")
+    base = mod.ID_MIN
+    rodar(mod, monkeypatch, df_handler({base}, fora={base + 3}))
+    assert status(mod) == [(str(base), "sucesso"), (str(base + 3), "erro")]
 
 
 def df_semear(mod, ids, com_pdf):

@@ -94,8 +94,11 @@ def main() -> int:
             if entrada:
                 lacunas.append(entrada)
         else:
-            sem_pdf_seguidos = 0
             ultimo_alcancado = pdf_id
+        # Só um PDF depois deles prova que os números sem PDF são lacunas, e não o
+        # fim do acervo (um erro de rede no meio não prova nada)
+        if status in BAIXADO:
+            sem_pdf_seguidos = 0
             for lacuna in lacunas:
                 coleta.gravar(lacuna)
             lacunas.clear()

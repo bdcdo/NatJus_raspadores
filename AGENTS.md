@@ -48,7 +48,7 @@ if __name__ == "__main__":
 
 | Peça | Para quê |
 |------|----------|
-| `pedir(session, url, ...)` | Pedido da listagem com retry (`como_json=True` devolve o JSON). Não repete 4xx |
+| `pedir(session, url, ...)` | Pedido da listagem com retry (`como_json=True` devolve o JSON). Não repete a falha definitiva (4xx) |
 | `baixar_pdf(session, url, caminho, ...)` | Download com retry, `.tmp` e renomeação, conferência de `%PDF`; devolve o status |
 | `gravar_pdf(conteudo, caminho)` | Grava um PDF que já veio em memória (base64 do TJSP) |
 | `Coleta.itens(entradas)` | Os itens a processar; aceita gerador (a listagem que pagina enquanto baixa, como no MG) |
@@ -92,7 +92,7 @@ O `_acervo.py` já aplica estes padrões; não os reimplemente no raspador.
 
 - **HTTP:** `requests.Session` com User-Agent descritivo (`NatJus-{ESTADO}-Scraper/1.0 (pesquisa academica)`), nunca o de um navegador. O TJDFT e o TJSP aceitam o descritivo (conferido em 26/12/2026).
 - **Ritmo:** a sessão espera `intervalo` segundos (padrão 0,5; 1,0 no TJSP) entre dois pedidos, em qualquer parte do raspador. Não ponha `time.sleep` no raspador.
-- **Retry:** 3 tentativas, com espera de 2 s e 4 s, timeout de 30 s. 4xx (menos 408 e 429) não é repetido.
+- **Retry:** 3 tentativas, com espera de 2 s e 4 s, timeout de 30 s. 4xx (menos 401, 403, 407, 408 e 429) não é repetido.
 - **Download:** stream para `.tmp`, conferência de `%PDF`, renomeação. A retomada confia no PDF que está no disco.
 - **Logging:** `log` do `_acervo` (`log.info()`, `log.warning()`, `log.error()`), nunca `print()`.
 - **Caminhos:** `pathlib.Path`, relativos à raiz do projeto (a `Base` monta `pdfs/` e `metadados.csv` a partir de `pasta`).
@@ -101,7 +101,7 @@ O `_acervo.py` já aplica estes padrões; não os reimplemente no raspador.
 
 - O CSV é incremental: linha nova só quando o status de um id muda, e a última linha de cada id é a que vale.
 - A retomada pula o id `sucesso`/`ja_existia` cujo PDF está no disco (os CSVs vão para o git, os PDFs não: num clone novo, o raspador baixa tudo de novo) e o id `sem_pdf`. `--reconferir` devolve os `sem_pdf` à fila.
-- **Falha definitiva do item:** resposta 4xx (menos 408 e 429) e resposta que não é PDF viram `sem_pdf`, com um pedido só. Exceção: na JFRN a resposta que não é PDF é o servidor inteiro redirecionando para a home, falha temporária; lá ela é `erro` (`nao_pdf=ERRO`), e o raspador deixa de pedir PDFs depois de 3 seguidas, mas continua salvando os textos.
+- **Falha definitiva do item:** resposta 4xx (menos 401, 403 e 407, que são bloqueio ou autenticação e podem atingir a coleta inteira, e 408 e 429, que pedem espera) e resposta que não é PDF viram `sem_pdf`, com um pedido só. Exceção: na JFRN a resposta que não é PDF é o servidor inteiro redirecionando para a home, falha temporária; lá ela é `erro` (`nao_pdf=ERRO`), e o raspador deixa de pedir PDFs depois de 3 seguidas, mas continua salvando os textos.
 - **Falha do portal:** erro 5xx ou de rede é `erro`. O item que já estava com `erro` ganha uma tentativa só, reaproveitando o que o CSV já tem (no MG, o link do PDF), e não conta para o disjuntor.
 - **Disjuntor:** 20 erros seguidos em itens que não estavam com erro param a coleta (portal fora do ar), com código 1.
 - **Listagem vazia é site quebrado ou mudado**, não acervo vazio: `coleta.falhar(...)` e código 1 (no TRF2, cada página de ano passado sem PDF; no TJDFT, a busca que para antes do maior número já baixado). Listagem com menos itens do que o site informa só gera aviso.

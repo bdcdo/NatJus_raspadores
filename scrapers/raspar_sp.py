@@ -86,7 +86,9 @@ def parse_item(raw):
 def baixar_anexo(session, doc_id, filepath, tentativas):
     """Baixa o PDF de um documento (base64 dentro de JSON). Retorna (status, nome_arquivo).
 
-    Anexo vazio ou que não é PDF é resposta da origem sobre o documento: `sem_pdf`.
+    Anexo sem conteúdo ou que não é PDF é resposta da origem sobre o documento:
+    `sem_pdf`. Resposta sem `ListaRetorno` legível (envelope de erro, corpo
+    truncado) é falha do portal: `erro`.
     """
     if pdf_local_valido(filepath):
         return JA_EXISTIA, ""
@@ -98,10 +100,15 @@ def baixar_anexo(session, doc_id, filepath, tentativas):
         log.error("FALHA ao baixar PDF %s: %s", doc_id, e)
         return (SEM_PDF if e_definitiva(e) else ERRO), ""
     try:
-        inner = json.loads(data.get("ListaRetorno") or "{}")
-        pdf = base64.b64decode((inner.get("AnexoConteudo") or {}).get("Conteudo") or "")
+        inner = json.loads(data["ListaRetorno"])
+        conteudo = (inner.get("AnexoConteudo") or {}).get("Conteudo") or ""
+    except (KeyError, TypeError, ValueError, AttributeError):
+        log.error("FALHA ao ler o anexo de %s: resposta sem ListaRetorno legível", doc_id)
+        return ERRO, ""
+    try:
+        pdf = base64.b64decode(conteudo)
     except (ValueError, binascii.Error):
-        inner, pdf = {}, b""
+        pdf = b""
     if not gravar_pdf(pdf, filepath):
         log.warning("AVISO: o anexo de %s veio vazio ou não é PDF", doc_id)
         return SEM_PDF, ""
@@ -140,9 +147,11 @@ def main() -> int:
     # Fase 2: baixar PDFs
     log.info("Fase 2: Baixando PDFs...")
     for item in coleta.itens([parse_item(raw) for raw in all_items]):
-        status, item["nome_arquivo"] = baixar_anexo(
+        status, nome_arquivo = baixar_anexo(
             coleta.sessao, item["id"], coleta.pdf(item["id"]), coleta.tentativas(item["id"])
         )
+        # PDF já no disco: o nome do arquivo é o que o CSV já tinha
+        item["nome_arquivo"] = nome_arquivo or coleta.anterior(item["id"]).get("nome_arquivo", "")
         coleta.registrar(item, status)
     return coleta.concluir()
 

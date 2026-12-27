@@ -98,7 +98,7 @@ Todos os raspadores suportam **retomada automática**: se interrompidos, basta r
 
 Todos aceitam `--limite N` para testar com poucos itens. O script termina com código 1 quando a listagem vem vazia ou um pedido dela falha (site fora do ar ou com outra estrutura) e quando para depois de 20 erros seguidos. Listagem com menos itens do que o site informa só gera aviso.
 
-O item cujo link responde 4xx ou devolve algo que não é PDF fica como `sem_pdf` e não é pedido de novo; `--reconferir` pede esses itens outra vez. O item com erro do servidor (5xx) ou de rede fica como `erro` e é tentado de novo em toda rodada, uma vez. A exceção é a JFRN, cujo servidor de PDFs redireciona tudo para a home: lá a resposta que não é PDF continua `erro`. As regras estão no [`AGENTS.md`](AGENTS.md), e a máquina comum dos raspadores, em `scrapers/_acervo.py`.
+O item cujo link responde 4xx (404, 410...; 401 e 403, que costumam ser bloqueio, contam como erro) ou devolve algo que não é PDF fica como `sem_pdf` e não é pedido de novo; `--reconferir` pede esses itens outra vez. O item com erro do servidor (5xx) ou de rede fica como `erro` e é tentado de novo em toda rodada, uma vez. A exceção é a JFRN, cujo servidor de PDFs redireciona tudo para a home: lá a resposta que não é PDF continua `erro`. As regras estão no [`AGENTS.md`](AGENTS.md), e a máquina comum dos raspadores, em `scrapers/_acervo.py`.
 
 ---
 

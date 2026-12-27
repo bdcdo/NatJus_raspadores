@@ -25,7 +25,8 @@ def sessao(*respostas):
 @pytest.mark.parametrize("resposta,esperado,pedidos", [
     (Resp(), "sucesso", 1),
     (Resp(status=404), "sem_pdf", 1),  # 4xx: definitivo, sem repetir
-    (Resp(status=403), "sem_pdf", 1),
+    (Resp(status=410), "sem_pdf", 1),
+    (Resp(status=403), "erro", 3),  # bloqueio: conta no disjuntor
     (Resp(body=b"<html>", ctype="text/html"), "sem_pdf", 1),  # não é PDF
     (Resp(status=500), "erro", 3),
     (Resp(status=429), "erro", 3),  # 429 pede nova tentativa
@@ -92,6 +93,11 @@ def test_coleta_reconferir_e_gravacao(tmp_path, monkeypatch):
 
     coleta = _acervo.Coleta(b, "doc", ["--reconferir", "--limite", "2"])
     assert [e["id"] for e in coleta.itens(itens)] == ["1", "2"]
+
+
+def test_limite_zero_recusado(tmp_path):
+    with pytest.raises(SystemExit):
+        _acervo.Coleta(base(tmp_path), "doc", ["--limite", "0"])
 
 
 def test_coleta_caminho_local(tmp_path, monkeypatch):

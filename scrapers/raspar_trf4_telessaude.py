@@ -253,6 +253,8 @@ def main() -> int:
         if dados is None:
             # Sem a página do e-NatJus faltam CID, conclusão etc.: fica como
             # erro para a retomada buscar de novo (o PDF, se veio, fica no disco)
+            if pdf_local_valido(filepath):
+                entry["caminho_local"] = filepath.as_posix()
             status = ERRO
         coleta.registrar(entry, status)
     return coleta.concluir()

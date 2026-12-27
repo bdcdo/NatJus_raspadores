@@ -46,14 +46,14 @@ def get_metadata_value(metadata, key):
     return ""
 
 
-def get_pdf_link(session, item_uuid):
+def get_pdf_link(session, item_uuid, tentativas):
     """Busca o link direto do PDF no bundle 'ORIGINAL'.
 
     Devolve "" se o item não tem PDF (ou não existe mais) e None se a consulta falhou.
     """
     try:
         bundles_url = f"{BASE_URL}/core/items/{item_uuid}/bundles"
-        bundles_data = pedir(session, bundles_url, como_json=True)
+        bundles_data = pedir(session, bundles_url, como_json=True, tentativas=tentativas)
 
         bundles = bundles_data.get("_embedded", {}).get("bundles", [])
         for bundle in bundles:
@@ -62,7 +62,7 @@ def get_pdf_link(session, item_uuid):
                     bundle.get("_links", {}).get("bitstreams", {}).get("href")
                 )
                 if bitstreams_url:
-                    bitstreams_data = pedir(session, bitstreams_url, como_json=True)
+                    bitstreams_data = pedir(session, bitstreams_url, como_json=True, tentativas=tentativas)
                     bitstreams = (
                         bitstreams_data.get("_embedded", {}).get("bitstreams", [])
                     )
@@ -147,7 +147,7 @@ def main() -> int:
         if anterior.get("status_download") == ERRO and anterior.get("link_pdf"):
             link = anterior["link_pdf"]
         else:
-            link = get_pdf_link(coleta.sessao, uuid)
+            link = get_pdf_link(coleta.sessao, uuid, coleta.tentativas(uuid))
         if link is None:
             coleta.registrar(entry, ERRO)
         else:
