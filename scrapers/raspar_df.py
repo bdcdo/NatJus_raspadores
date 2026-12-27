@@ -35,10 +35,10 @@ ID_MIN = 933
 MAX_SEM_PDF_SEGUIDOS = 100
 
 
-def get_title(session, pdf_id):
+def get_title(session, pdf_id, tentativas):
     """Extrai o titulo do parecer via pagina /view (vazio se ela nao vier; ver README)."""
     try:
-        r = pedir(session, f"{BASE_URL}/{pdf_id}.pdf/view", timeout=15)
+        r = pedir(session, f"{BASE_URL}/{pdf_id}.pdf/view", timeout=15, tentativas=tentativas)
     except requests.RequestException as e:
         log.warning(f"  Titulo de {pdf_id} indisponivel: {e}")
         return ""
@@ -80,11 +80,12 @@ def main() -> int:
                 "status_download": "",
             }
             status = coleta.obter(entrada, entrada["url_pdf"], timeout=60)
-            if status in BAIXADO:
+            anterior = coleta.anterior(str_id)
+            if anterior.get("status_download") in BAIXADO:
                 # O título que o CSV já tem não é pedido de novo
-                entrada["titulo"] = coleta.anterior(str_id).get("titulo") or get_title(
-                    coleta.sessao, str_id
-                )
+                entrada["titulo"] = anterior["titulo"]
+            elif status in BAIXADO:
+                entrada["titulo"] = get_title(coleta.sessao, str_id, coleta.tentativas(str_id))
 
         if status == SEM_PDF:
             sem_pdf_seguidos += 1

@@ -155,7 +155,7 @@ def funcoes(arquivo) -> dict[str, str]:
     for no in ast.parse(arquivo.read_text(encoding="utf-8")).body:
         if isinstance(no, ast.FunctionDef):
             corpo = no.body[1:] if ast.get_docstring(no) is not None else no.body
-            resultado[no.name] = ast.dump(no.args) + ast.dump(ast.Module(body=corpo, type_ignores=[]))
+            resultado[no.name] = ast.dump(no.args) + "".join(map(ast.dump, corpo))
     return resultado
 
 

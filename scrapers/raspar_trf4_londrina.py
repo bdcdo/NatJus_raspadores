@@ -24,10 +24,17 @@ from _acervo import (
     Base,
     Coleta,
     baixar_pdf,
+    limpar,
     log,
     pdf_local_valido,
 )
-from _trf4 import BASE_URL, build_pdf_url, conteudo_da_pagina, id_do_upload
+from _trf4 import (
+    BASE_URL,
+    ano_mes_do_upload,
+    build_pdf_url,
+    conteudo_da_pagina,
+    id_do_upload,
+)
 
 # --- Configuração ---
 
@@ -62,7 +69,7 @@ MAX_INTERROGACOES = 3
 
 
 def tecnologia_de(titulo: str) -> str:
-    return re.sub(r"[_\s]+", " ", titulo).strip()
+    return limpar(titulo.replace("_", " "))
 
 
 def resolve_interrogacoes(
@@ -113,7 +120,6 @@ def parse_lista(session: requests.Session) -> list[dict]:
         titulo = a.get_text(strip=True) or stem
         url_pdf = build_pdf_url(href)
         m_nt = re.match(r"NT\s*0*(\d+)", stem, re.IGNORECASE)
-        m_data = re.search(r"upload/[^/]+/(\d{4})/(\d{2})/", href)
 
         entries.append(
             {
@@ -121,7 +127,7 @@ def parse_lista(session: requests.Session) -> list[dict]:
                 "numero_nota": m_nt.group(1) if m_nt else "",
                 "titulo": titulo,
                 "tecnologia": tecnologia_de(titulo),
-                "ano_mes_upload": f"{m_data.group(1)}-{m_data.group(2)}" if m_data else "",
+                "ano_mes_upload": ano_mes_do_upload(url_pdf),
                 "url_origem": LISTA_URL,
                 "url_pdf": url_pdf,
                 "caminho_local": "",

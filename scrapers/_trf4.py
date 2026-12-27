@@ -54,3 +54,9 @@ def id_do_upload(url_pdf: str) -> str:
     caminho = unquote(urlsplit(url_pdf).path).replace("?", "").split("/upload/", 1)[-1]
     partes = caminho.rsplit(".", 1)[0].split("/")[1:]  # sem a pasta do órgão (jfpr)
     return "-".join(slugify(p) for p in partes)
+
+
+def ano_mes_do_upload(url_pdf: str) -> str:
+    """Ano e mês ("AAAA-MM") da pasta do upload, a data de publicação no portal; vazio se não há."""
+    m = re.search(r"/upload/[^/]+/(\d{4})/(\d{2})/", url_pdf)
+    return f"{m.group(1)}-{m.group(2)}" if m else ""

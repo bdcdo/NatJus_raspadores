@@ -16,7 +16,13 @@ from urllib.parse import urlsplit
 
 import requests
 from _acervo import Base, Coleta, log
-from _trf4 import BASE_URL, build_pdf_url, conteudo_da_pagina, id_do_upload
+from _trf4 import (
+    BASE_URL,
+    ano_mes_do_upload,
+    build_pdf_url,
+    conteudo_da_pagina,
+    id_do_upload,
+)
 
 # --- Configuração ---
 
@@ -75,7 +81,6 @@ def parse_lista(session: requests.Session) -> list[dict]:
 
         titulo = a.get_text(strip=True) or stem
         tecnologia, doenca = split_titulo(titulo)
-        m = re.search(r"/upload/[^/]+/(\d{4})/(\d{2})/", url_pdf)
 
         entries.append(
             {
@@ -84,7 +89,7 @@ def parse_lista(session: requests.Session) -> list[dict]:
                 "tecnologia": tecnologia,
                 "doenca": doenca,
                 "secao": secao,
-                "ano_mes_upload": f"{m.group(1)}-{m.group(2)}" if m else "",
+                "ano_mes_upload": ano_mes_do_upload(url_pdf),
                 "url_origem": LISTA_URL,
                 "url_pdf": url_pdf,
                 "caminho_local": "",

@@ -62,7 +62,7 @@ if __name__ == "__main__":
 | `Coleta.falhar(motivo)` | Falha da rodada: o script termina com código 1 |
 | `Coleta.tentativas(id)` | 1 para o item que já estava com erro, 3 para os outros |
 
-Os três raspadores do portal do TRF4 (Curitiba, Londrina, Telessaúde) usam também o `_trf4.py`: `conteudo_da_pagina` (pede a página, decodifica ISO-8859-1 e devolve o `divConteudo`), `build_pdf_url` (caminho do PDF em UTF-8), `id_do_upload` e `slugify`.
+Os três raspadores do portal do TRF4 (Curitiba, Londrina, Telessaúde) usam também o `_trf4.py`: `conteudo_da_pagina` (pede a página, decodifica ISO-8859-1 e devolve o `divConteudo`), `build_pdf_url` (caminho do PDF em UTF-8), `id_do_upload` e `ano_mes_do_upload`.
 
 O que é da base continua no raspador: paginação, parsing, colunas extras, o nome do PDF (`nome_pdf`) e os casos especiais (URLs candidatas do TRF2, sondagem por número do TJDFT, base64 do TJSP, texto integral da JFRN, página do e-NatJus na Telessaúde, interrogações nos nomes de Londrina, painel Power BI do TRF3). Os testes importam o módulo da mesma pasta (`tests/conftest.py`).
 
