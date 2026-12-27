@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 
 import requests
-from _acervo import Base, Coleta, log, pedir
+from _acervo import Base, Coleta, limpar, log, pedir
 
 # --- Configuração ---
 
@@ -91,7 +91,8 @@ RE_MARCAS = re.compile(
 )
 
 
-def limpar(texto: str) -> str:
+def tirar_marcas(texto: str) -> str:
+    """Tira as marcas administrativas do fim (`RE_MARCAS`) e fecha o parêntese aberto."""
     texto = RE_MARCAS.sub("", texto).strip(" ,.-;")
     if texto.count("(") > texto.count(")"):
         texto += ")"
@@ -104,7 +105,7 @@ def parse_titulo(titulo: str) -> dict:
     O título só traz o objeto do pedido; a doença aparece em poucos casos
     (sigla TEA/TDAH no início ou "para tratamento de ..."), senão fica vazia.
     """
-    titulo = re.sub(r"\s+", " ", titulo).strip()
+    titulo = limpar(titulo)
     m = RE_TITULO.match(titulo)
     if not m:
         return {
@@ -134,8 +135,8 @@ def parse_titulo(titulo: str) -> dict:
         "numero_parecer": numero,
         "ano": ano,
         "assunto": assunto,
-        "doenca": limpar(doenca),
-        "tecnologia": limpar(tecnologia),
+        "doenca": tirar_marcas(doenca),
+        "tecnologia": tirar_marcas(tecnologia),
     }
 
 

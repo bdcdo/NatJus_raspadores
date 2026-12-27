@@ -10,7 +10,7 @@ import shutil
 import _acervo
 import pytest
 import requests
-from conftest import PDF, Resp, carregar, linhas, rodar
+from conftest import PDF, FakeSession, Resp, carregar, linhas, rodar
 
 
 def status(mod):
@@ -310,6 +310,15 @@ def test_df_retomada(ambiente, monkeypatch):
     n = len(linhas(mod))
     code, sess = rodar(mod, monkeypatch, df_handler(existentes))
     assert code == 0 and len(linhas(mod)) == n and (mod.BASE.pdfs / f"{base}.pdf").exists()
+
+
+def test_df_titulo_com_retry(ambiente):
+    """O título vem da página /view com retry: uma falha passageira não o deixa vazio de vez."""
+    mod = carregar("raspar_df")
+    fila = [Resp(status=500), Resp(body=b"<html><h1> Nota 933 </h1></html>", ctype="text/html")]
+    sess = FakeSession(lambda u, k: fila.pop(0))
+    assert mod.get_title(sess, "933") == "Nota 933"
+    assert len(sess.calls) == 2
 
 
 def test_df_lacunas_entram_no_csv(ambiente, monkeypatch):

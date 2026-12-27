@@ -6,6 +6,7 @@ Guia de padronização para criar novos raspadores neste projeto. Seguir estas c
 
 ```
 scrapers/_acervo.py                    # Módulo comum (download, CSV, retomada)
+scrapers/_trf4.py                      # Peças comuns aos raspadores do portal do TRF4
 scrapers/raspar_{sigla_estado}.py      # Script do raspador
 output/{sigla}_{tribunal}/metadados.csv # Metadados coletados
 output/{sigla}_{tribunal}/pdfs/         # PDFs baixados
@@ -51,6 +52,8 @@ if __name__ == "__main__":
 | `pedir(session, url, ...)` | Pedido da listagem com retry (`como_json=True` devolve o JSON). Não repete a falha definitiva (4xx) |
 | `baixar_pdf(session, url, caminho, ...)` | Download com retry, `.tmp` e renomeação, conferência de `%PDF`; devolve o status |
 | `gravar_pdf(conteudo, caminho)` | Grava um PDF que já veio em memória (base64 do TJSP) |
+| `gravar_arquivo(conteudo, caminho)` | Escrita atômica (`.tmp` e renomeação) de qualquer arquivo (textos da JFRN) |
+| `limpar(texto)` | Junta os espaços (quebras de linha, `\xa0`) num só e apara as pontas |
 | `Coleta.itens(entradas)` | Os itens a processar; aceita gerador (a listagem que pagina enquanto baixa, como no MG) |
 | `Coleta.obter(entrada, url)` | `baixar_pdf` com o caminho e as tentativas do item, sem registrar (para a base que mexe na entrada antes) |
 | `Coleta.baixar(entrada, url)` | `obter` + `registrar`; sem URL, `sem_pdf` |
@@ -58,6 +61,8 @@ if __name__ == "__main__":
 | `Coleta.registrar(entrada, status)` | CSV (só se o status mudou), contagem, log e disjuntor |
 | `Coleta.falhar(motivo)` | Falha da rodada: o script termina com código 1 |
 | `Coleta.tentativas(id)` | 1 para o item que já estava com erro, 3 para os outros |
+
+Os três raspadores do portal do TRF4 (Curitiba, Londrina, Telessaúde) usam também o `_trf4.py`: `conteudo_da_pagina` (pede a página, decodifica ISO-8859-1 e devolve o `divConteudo`), `build_pdf_url` (caminho do PDF em UTF-8), `id_do_upload` e `slugify`.
 
 O que é da base continua no raspador: paginação, parsing, colunas extras, o nome do PDF (`nome_pdf`) e os casos especiais (URLs candidatas do TRF2, sondagem por número do TJDFT, base64 do TJSP, texto integral da JFRN, página do e-NatJus na Telessaúde, interrogações nos nomes de Londrina, painel Power BI do TRF3). Os testes importam o módulo da mesma pasta (`tests/conftest.py`).
 
@@ -117,7 +122,8 @@ A área de coleta está pronta, e uma sessão nova não precisa reabri-la, quand
 2. a política acima vale em todas as bases, e a exceção de uma base está escrita aqui, com o motivo;
 3. uma segunda rodada sem mudança na origem não grava linha nova e só pede: a listagem, os itens com `erro` (uma vez cada) e, no TJDFT, os 100 números depois do último PDF;
 4. `uv run --with pytest pytest tests/ -q` e `uvx ruff check scrapers/ tests/` passam, e cada regra nova tem teste em `tests/test_acervo.py` (módulo) ou `tests/test_retomada.py` (base);
-5. o que falta coletar está na tabela "O que ficou faltando" do README, com a causa e o que resolveria.
+5. nenhum helper se repete entre raspadores: o que serve a dois ou mais vai para o `_acervo.py` (ou para o `_trf4.py`, se é só do portal do TRF4). O teste `test_raspadores_nao_repetem_helpers` recusa a função comum redefinida num raspador e a função copiada com o mesmo corpo em dois arquivos;
+6. o que falta coletar está na tabela "O que ficou faltando" do README, com a causa e o que resolveria.
 
 Mudança de política (o que é falha definitiva, o que a retomada pula) é decisão do Bruno: muda aqui, no `_acervo.py` e nos testes, num PR só.
 

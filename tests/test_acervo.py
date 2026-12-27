@@ -1,9 +1,11 @@
 """Testes do módulo comum (_acervo): política de falha, pedidos e CSV, sem rede."""
 
+import ast
+
 import _acervo
 import pytest
 import requests
-from conftest import PDF, FakeSession, Resp
+from conftest import PDF, REPO, FakeSession, Resp
 
 
 @pytest.fixture(autouse=True)
@@ -119,3 +121,24 @@ def test_sessao_respeita_intervalo(monkeypatch):
     s.get("u")
     assert len(esperas) == 1 and 9 < esperas[0] <= 10
     assert s.headers["User-Agent"] == "teste"
+
+
+def funcoes(arquivo) -> dict[str, str]:
+    """Funções do módulo: nome -> corpo (AST sem o nome), para achar cópias renomeadas."""
+    arvore = ast.parse(arquivo.read_text(encoding="utf-8"))
+    return {
+        no.name: ast.dump(ast.Module(body=no.body, type_ignores=[]))
+        for no in arvore.body if isinstance(no, ast.FunctionDef)
+    }
+
+
+def test_raspadores_nao_repetem_helpers():
+    """Helper repetido entre raspadores vai para _acervo.py ou _trf4.py (AGENTS.md)."""
+    pasta = REPO / "scrapers"
+    comuns = funcoes(pasta / "_acervo.py") | funcoes(pasta / "_trf4.py")
+    vistos = {corpo: f"_acervo/_trf4.{nome}" for nome, corpo in comuns.items()}
+    for arquivo in sorted(pasta.glob("raspar_*.py")):
+        for nome, corpo in funcoes(arquivo).items():
+            assert nome not in comuns, f"{arquivo.name} redefine {nome}, que já é comum"
+            assert corpo not in vistos, f"{arquivo.name}.{nome} repete {vistos[corpo]}"
+            vistos[corpo] = f"{arquivo.stem}.{nome}"

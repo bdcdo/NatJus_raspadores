@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 
 import requests
-from _acervo import BAIXADO, SEM_PDF, SUCESSO, Base, Coleta, log
+from _acervo import BAIXADO, SEM_PDF, SUCESSO, Base, Coleta, log, pedir
 from bs4 import BeautifulSoup
 
 BASE_URL = "https://www.tjdft.jus.br/informacoes/notas-laudos-e-pareceres/natjus-df"
@@ -36,17 +36,16 @@ MAX_SEM_PDF_SEGUIDOS = 100
 
 
 def get_title(session, pdf_id):
-    """Extrai o titulo do parecer via pagina /view."""
+    """Extrai o titulo do parecer via pagina /view (vazio se ela nao vier; ver README)."""
     try:
-        r = session.get(f"{BASE_URL}/{pdf_id}.pdf/view", timeout=15)
-        if r.status_code == 200 and "text/html" in r.headers.get("content-type", ""):
-            soup = BeautifulSoup(r.text, "html.parser")
-            h1 = soup.find("h1")
-            if h1:
-                return h1.get_text(strip=True)
-    except requests.RequestException:
-        pass
-    return ""
+        r = pedir(session, f"{BASE_URL}/{pdf_id}.pdf/view", timeout=15)
+    except requests.RequestException as e:
+        log.warning(f"  Titulo de {pdf_id} indisponivel: {e}")
+        return ""
+    if "text/html" not in r.headers.get("content-type", ""):
+        return ""
+    h1 = BeautifulSoup(r.text, "html.parser").find("h1")
+    return h1.get_text(strip=True) if h1 else ""
 
 
 def main() -> int:

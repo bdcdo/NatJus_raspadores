@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 
 import requests
-from _acervo import Base, Coleta, log, pedir
+from _acervo import Base, Coleta, limpar, log, pedir
 
 # --- Configuração ---
 
@@ -96,7 +96,7 @@ def extract_tecnologia(titulo: str) -> str:
 
 
 def build_entry(item: dict) -> dict:
-    titulo = re.sub(r"\s+", " ", html.unescape(item.get("post_title") or "")).strip()
+    titulo = limpar(html.unescape(item.get("post_title") or ""))
     url_pdf = normalize_pdf_url(item.get("reply_file") or "")
     # Ano/mês da pasta de upload do WordPress (data de publicação no portal,
     # não necessariamente a data de emissão da nota)

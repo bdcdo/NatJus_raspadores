@@ -20,6 +20,7 @@ módulo faz o resto, com as mesmas regras em todas as bases (ver AGENTS.md):
 import argparse
 import csv
 import logging
+import re
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
@@ -118,6 +119,21 @@ def pedir(
     raise requests.RequestException(f"Falhou após {tentativas} tentativas: {url}") from erro
 
 
+# --- Texto e arquivos ---
+
+
+def limpar(texto: str | None) -> str:
+    """Troca cada sequência de espaços (inclusive quebra de linha e \\xa0) por um espaço e apara."""
+    return re.sub(r"\s+", " ", texto or "").strip()
+
+
+def gravar_arquivo(conteudo: bytes, caminho: Path):
+    """Grava em `.tmp` e renomeia: um arquivo pela metade nunca fica com o nome final."""
+    tmp = caminho.with_suffix(".tmp")
+    tmp.write_bytes(conteudo)
+    tmp.replace(caminho)
+
+
 # --- PDF ---
 
 
@@ -129,12 +145,10 @@ def pdf_local_valido(caminho: Path) -> bool:
 
 
 def gravar_pdf(conteudo: bytes, caminho: Path) -> bool:
-    """Grava em `.tmp` e renomeia, porque a retomada confia no PDF do disco. False se não é PDF."""
+    """Grava o PDF (`gravar_arquivo`), porque a retomada confia no PDF do disco. False se não é PDF."""
     if not conteudo.startswith(b"%PDF"):
         return False
-    tmp = caminho.with_suffix(".tmp")
-    tmp.write_bytes(conteudo)
-    tmp.replace(caminho)
+    gravar_arquivo(conteudo, caminho)
     return True
 
 
