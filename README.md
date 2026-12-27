@@ -20,15 +20,15 @@ Este projeto automatiza a coleta desses documentos a partir das bases próprias 
 | 🏛️ RJ | TRF2 | 12.550 | 11.639 | 92,7% |
 | 🏛️ TRF4 Telessaúde (inclui SC) | TRF4 / e-NatJus | 5.149 | 5.143 | 99,9% |
 | 🏛️ MG | TJMG | 4.735 | 4.637 | 97,9% |
-| 🏛️ DF | TJDFT | 3.272 | 3.272 | 100% |
+| 🏛️ DF | TJDFT | 3.328 | 3.328 | 100% |
 | 🏛️ CE | TJCE | 2.452 | 2.451 | 99,96% |
 | 🏛️ RN | JFRN | 550 | 0 | 0% (texto integral) |
 | 🏛️ RR | TJRR | 199 | 199 | 100% |
 | 🏛️ TRF4 Curitiba | TRF4 | 54 | 54 | 100% |
 | 🏛️ TRF4 Londrina | TRF4 | 53 | 53 | 100% |
-| | **Total** | **53.384** | **51.817** | **97,1%** |
+| | **Total** | **53.440** | **51.873** | **97,1%** |
 
-Coleta das bases novas (CE, RN, RR e TRF4) em 23/12/2026; SP, RJ, MG e DF coletadas de novo em 26/12/2026.
+Coleta das bases novas (CE, RN, RR e TRF4) em 23/12/2026; SP, RJ, MG e DF coletadas de novo em 26/12/2026 (as notas do DF acima do nº 4800 numa segunda rodada, no mesmo dia).
 
 ### Observações por base
 
@@ -36,7 +36,7 @@ Coleta das bases novas (CE, RN, RR e TRF4) em 23/12/2026; SP, RJ, MG e DF coleta
 - **RN (JFRN):** o servidor de PDFs (`judsaude.jfrn.jus.br`) redireciona todo acesso para a página inicial da JFRN. O raspador guarda o texto integral de cada nota, que a API devolve, em `output/rn_jfrn/textos/`, fora do git porque traz nome de paciente e número de processo. Quando o servidor voltar, rodar de novo baixa os PDFs.
 - **SC (JFSC):** o portal antigo da JFSC redireciona para o TRF4, e as notas da JFSC estão na página "Notas Técnicas - Telessaúde e e-NatJus" do TRF4, coberta por `raspar_trf4_telessaude.py`.
 - **CE (TJCE):** a lista vem do endpoint da tabela do portal, sem captcha. O acervo parou em 11/2025, quando o NatJus-CE passou a atender pelo e-NatJus do CNJ.
-- **DF (TJDFT):** o raspador testa os números das notas em sequência, a partir do 933, até achar 100 seguidos sem PDF. Na coleta de 26/12/2026 ele ainda parava num teto fixo, o nº 4800; entre 933 e 4800, 596 números não devolveram PDF, e o site não diz se são notas retiradas ou números nunca usados. Esses números ficam fora do CSV, então cada rodada os testa de novo.
+- **DF (TJDFT):** o raspador testa os números das notas em sequência, a partir do 933, até achar 100 seguidos sem PDF. Em 26/12/2026 a última nota era a nº 4947; entre 933 e 4947, 687 números não devolveram PDF, e o site não diz se são notas retiradas ou números nunca usados. Esses números ficam fora do CSV, então cada rodada os testa de novo.
 - **RR (TJRR):** os PDFs são imagens das páginas, sem camada de texto; para ler o conteúdo é preciso OCR.
 - **TRF4 Telessaúde:** os metadados vêm da lista do TRF4 e da página pública de cada nota no e-NatJus (CID, conclusão, tipo de tecnologia). O raspador não guarda idade, sexo nem cidade do paciente, que aparecem nessa página.
 - **Sites que recusam IP estrangeiro:** a página do TRF4 não respondeu a uma VM fora do Brasil; rode os raspadores do TRF4 de um IP brasileiro.
@@ -59,7 +59,6 @@ Coleta das bases novas (CE, RN, RR e TRF4) em 23/12/2026; SP, RJ, MG e DF coleta
 | RJ (TRF2) | 911 PDFs | o link do PDF não devolve o arquivo (404); já era assim na coleta anterior. Cada rodada tenta esses links de novo, com um pedido para cada | nenhum pelo raspador |
 | MG (TJMG) | 74 PDFs | o repositório do TJMG responde erro 500 ao pedir o arquivo | rodar `raspar_mg.py` de novo depois: ele volta a tentar os itens com erro |
 | MG (TJMG) | 24 documentos sem PDF | o item só tem Word, RTF ou a imagem da capa (JPEG); o raspador só aceita PDF | os 24 arquivos estão no Drive, em `mg_tjmg/outros/<uuid>.<ext>` |
-| DF (TJDFT) | notas acima do nº 4800 | o raspador parava num teto fixo, o nº 4800; em 26/12/2026 os nºs 4801, 4802 e 4810 já devolviam PDF | rodar `raspar_df.py`: agora a busca só para depois de 100 números seguidos sem PDF |
 
 ### Onde estão os PDFs
 
