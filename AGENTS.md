@@ -22,10 +22,10 @@ Todo raspador deve implementar estas funções com estes nomes:
 | Função | Responsabilidade |
 |--------|-----------------|
 | `setup()` | Cria diretórios de output (`PDF_DIR.mkdir(parents=True, exist_ok=True)`) |
-| `load_already_downloaded()` | Lê o CSV uma vez para resume. Retorna `dict` id → último status registrado (a última linha de cada id vale). Os raspadores mais antigos (`raspar_rj/sp/mg/df`) ainda usam a forma com `set` de IDs, o que também serve |
+| `load_already_downloaded()` | Lê o CSV uma vez para resume. Retorna `dict` id → último status registrado (a última linha de cada id vale) |
 | `download_pdf(session, url, filepath)` | Baixa PDF com retry, valida magic bytes, retorna status |
 | `append_csv(entry)` | Adiciona uma linha ao CSV incrementalmente |
-| `main()` | Orquestra o scraping (setup, resume, coleta, download) |
+| `main()` | Orquestra o scraping (setup, resume, coleta, download) e devolve o código de saída (`sys.exit(main())`) |
 
 Funções adicionais específicas da base são bem-vindas (ex: `parse_year_page()`, `get_pdf_link()`).
 
@@ -177,8 +177,10 @@ def load_already_downloaded() -> dict[str, str]:
 - Carregar o último status de cada id na inicialização
 - Pular o item só se o último status for `sucesso` ou `ja_existia` **e** o PDF existir no disco (os CSVs vão para o git, os PDFs não: num clone novo, o raspador precisa baixar tudo de novo)
 - Gravar uma linha nova só quando o status mudar (`erro` repetido não acumula linhas) e atualizar o dicionário depois de cada item
-- Parar depois de N erros seguidos (ex.: 20), para não insistir num portal fora do ar
-  (exceção: `raspar_rn.py` só deixa de tentar PDFs depois de 3 respostas sem PDF seguidas e continua salvando os textos)
+- Parar depois de N erros seguidos (ex.: 20), para não insistir num portal fora do ar, e sair com código 1
+  (exceção: `raspar_rn.py` só deixa de tentar PDFs depois de 3 respostas sem PDF seguidas e continua salvando os textos).
+  Em SP, RJ, MG e DF, onde há links quebrados em sequência (192 seguidos no RJ), o erro repetido de um item que já falhava na rodada anterior não conta para o disjuntor
+- Listagem vazia é site quebrado ou mudado, não acervo vazio: `log.error` e código 1 (no RJ, cada página de ano sem PDF; no DF, a busca que para antes do maior número já baixado)
 - Descartar ids repetidos ao montar a lista de itens
 - Append incremental ao CSV para minimizar perda em interrupção
 
@@ -196,6 +198,12 @@ Cada base tem sua própria estrutura. Estas coisas variam e devem ser implementa
 
 ```bash
 uv run python scrapers/raspar_{estado}.py
+```
+
+Testes de retomada (sessão simulada, sem rede):
+
+```bash
+uv run --with pytest pytest tests/ -q
 ```
 
 Os scripts usam caminhos relativos ao diretório raiz do projeto. Sempre rodar a partir da raiz.

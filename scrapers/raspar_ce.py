@@ -17,6 +17,7 @@ import csv
 import html
 import logging
 import re
+import sys
 import time
 from pathlib import Path
 
@@ -233,11 +234,15 @@ def main():
     })
 
     items = list_items(session, args.limite)
+    if not items:
+        log.error("A listagem veio vazia: o endpoint do TJCE mudou ou está fora do ar.")
+        return 1
     time.sleep(DELAY)
 
     totals = {"sucesso": 0, "ja_existia": 0, "erro": 0, "sem_pdf": 0, "pulado": 0}
     n = len(items)
     erros_seguidos = 0
+    interrompido = False
 
     for i, item in enumerate(items, 1):
         entry = build_entry(item)
@@ -274,10 +279,11 @@ def main():
                 f"{erros_seguidos} erros seguidos; o portal do TJCE parece fora do ar. "
                 "Interrompendo (rode de novo depois para retomar)."
             )
+            interrompido = True
             break
 
     log.info("=" * 60)
-    log.info("CONCLUÍDO!")
+    log.info("INCOMPLETO!" if interrompido else "CONCLUÍDO!")
     log.info(
         f"  Baixados: {totals['sucesso']} | Já existiam: {totals['ja_existia']} | "
         f"Pulados (CSV): {totals['pulado']} | Sem PDF: {totals['sem_pdf']} | "
@@ -285,7 +291,8 @@ def main():
     )
     log.info(f"  PDFs em: {PDF_DIR.resolve()}")
     log.info(f"  CSV em: {CSV_PATH.resolve()}")
+    return 1 if interrompido else 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

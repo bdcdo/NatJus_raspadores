@@ -20,6 +20,7 @@ import argparse
 import csv
 import logging
 import re
+import sys
 import time
 from pathlib import Path
 
@@ -313,6 +314,9 @@ def main():
 
     itens = listar_notas(session, args.limite)
     log.info(f"Total na listagem: {len(itens)}")
+    if not itens:
+        log.error("A listagem veio vazia: a API da JFRN mudou ou está fora do ar.")
+        return 1
 
     totals = {"sucesso": 0, "ja_existia": 0, "erro": 0, "pulado": 0}
     nao_pdf_seguidos = 0
@@ -366,7 +370,8 @@ def main():
     log.info(f"  PDFs em: {PDF_DIR.resolve()}")
     log.info(f"  Textos em: {TEXTO_DIR.resolve()}")
     log.info(f"  CSV em: {CSV_PATH.resolve()}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

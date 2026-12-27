@@ -21,6 +21,7 @@ import argparse
 import csv
 import logging
 import re
+import sys
 import time
 from pathlib import Path
 from urllib.parse import urljoin
@@ -327,12 +328,16 @@ def main():
 
     entries = parse_lista(session)
     time.sleep(DELAY)
+    if not entries:
+        log.error("A listagem veio vazia: a página do TRF4 mudou ou está fora do ar.")
+        return 1
     if args.limite:
         entries = entries[: args.limite]
 
     totals = {"sucesso": 0, "ja_existia": 0, "erro": 0, "sem_pdf": 0, "pulado": 0}
     total = len(entries)
     erros_seguidos = 0
+    interrompido = False
 
     for i, entry in enumerate(entries, 1):
         anterior = status_anterior.get(entry["id"])
@@ -385,10 +390,11 @@ def main():
                 f"{erros_seguidos} erros seguidos; o e-NatJus parece fora do ar. "
                 "Interrompendo (rode de novo depois para retomar)."
             )
+            interrompido = True
             break
 
     log.info("=" * 60)
-    log.info("CONCLUÍDO!")
+    log.info("INCOMPLETO!" if interrompido else "CONCLUÍDO!")
     log.info(
         f"  Baixados: {totals['sucesso']} | Já existiam: {totals['ja_existia']} | "
         f"Pulados (CSV): {totals['pulado']} | Sem PDF: {totals['sem_pdf']} | "
@@ -396,7 +402,8 @@ def main():
     )
     log.info(f"  PDFs em: {PDF_DIR.resolve()}")
     log.info(f"  CSV em: {CSV_PATH.resolve()}")
+    return 1 if interrompido else 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
