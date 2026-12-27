@@ -6,20 +6,17 @@ https://www.trf4.jus.br/trf4/controlador.php?acao=pagina_visualizar&id_pagina=26
 A página é uma lista estática de links (blocos "wp-block-file") para PDFs
 hospedados em https://www.trf4.jus.br/trf4/upload/jfpr/...
 
-Uso: uv run python scrapers/raspar_trf4_curitiba.py [--limite N]
+Uso: uv run python scrapers/raspar_trf4_curitiba.py [--limite N] [--reconferir]
 """
 
-import argparse
-import csv
-import logging
 import re
 import sys
-import time
 import unicodedata
 from pathlib import Path
 from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
 
 import requests
+from _acervo import Base, Coleta, log, pedir
 from bs4 import BeautifulSoup
 
 # --- Configuração ---
@@ -27,51 +24,25 @@ from bs4 import BeautifulSoup
 BASE_URL = "https://www.trf4.jus.br/trf4/"
 LISTA_URL = BASE_URL + "controlador.php?acao=pagina_visualizar&id_pagina=2616"
 
-OUTPUT_DIR = Path("output/trf4_curitiba")
-PDF_DIR = OUTPUT_DIR / "pdfs"
-CSV_PATH = OUTPUT_DIR / "metadados.csv"
-
-DELAY = 0.5
-MAX_RETRIES = 3
-MAX_ERROS_SEGUIDOS = 20
-TIMEOUT = 30
-USER_AGENT = "NatJus-TRF4-CURITIBA-Scraper/1.0 (pesquisa academica)"
-
-CSV_COLUMNS = [
-    "id",
-    "titulo",
-    "tecnologia",
-    "doenca",
-    "secao",
-    "ano_mes_upload",
-    "url_origem",
-    "url_pdf",
-    "caminho_local",
-    "status_download",
-]
-
-logging.basicConfig(
-    level=logging.INFO,
-    format="[%(asctime)s] %(levelname)s: %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S",
+BASE = Base(
+    nome="TRF4 Curitiba",
+    pasta=Path("output/trf4_curitiba"),
+    user_agent="NatJus-TRF4-CURITIBA-Scraper/1.0 (pesquisa academica)",
+    colunas=[
+        "id",
+        "titulo",
+        "tecnologia",
+        "doenca",
+        "secao",
+        "ano_mes_upload",
+        "url_origem",
+        "url_pdf",
+        "caminho_local",
+        "status_download",
+    ],
 )
-log = logging.getLogger(__name__)
-
 
 # --- Funções auxiliares ---
-
-
-def fetch_with_retry(session: requests.Session, url: str) -> requests.Response:
-    for attempt in range(1, MAX_RETRIES + 1):
-        try:
-            resp = session.get(url, timeout=TIMEOUT)
-            resp.raise_for_status()
-            return resp
-        except requests.RequestException as e:
-            log.warning(f"  Tentativa {attempt}/{MAX_RETRIES} falhou para {url}: {e}")
-            if attempt < MAX_RETRIES:
-                time.sleep(2**attempt)
-    raise requests.RequestException(f"Falhou após {MAX_RETRIES} tentativas: {url}")
 
 
 def build_pdf_url(href: str) -> str:
@@ -116,7 +87,7 @@ def split_titulo(titulo: str) -> tuple[str, str]:
 def parse_lista(session: requests.Session) -> list[dict]:
     """Baixa a página da lista e retorna os itens (um por PDF)."""
     log.info(f"Buscando lista: {LISTA_URL}")
-    resp = fetch_with_retry(session, LISTA_URL)
+    resp = pedir(session, LISTA_URL)
     # O portal do TRF4 serve ISO-8859-1
     html = resp.content.decode("iso-8859-1")
     soup = BeautifulSoup(html, "html.parser")
@@ -160,151 +131,18 @@ def parse_lista(session: requests.Session) -> list[dict]:
     return entries
 
 
-# --- Download ---
-
-
-def pdf_local_valido(filepath: Path) -> bool:
-    if filepath.exists() and filepath.stat().st_size > 0:
-        with open(filepath, "rb") as f:
-            return f.read(4) == b"%PDF"
-    return False
-
-
-def download_pdf(session: requests.Session, url: str, filepath: Path) -> str:
-    """Baixa um PDF com retries. Retorna status: sucesso/erro/ja_existia."""
-    if pdf_local_valido(filepath):
-        return "ja_existia"
-
-    tmp_path = filepath.with_suffix(".tmp")
-
-    for attempt in range(1, MAX_RETRIES + 1):
-        try:
-            resp = session.get(url, timeout=TIMEOUT, stream=True)
-            resp.raise_for_status()
-
-            with open(tmp_path, "wb") as f:
-                for chunk in resp.iter_content(chunk_size=8192):
-                    f.write(chunk)
-
-            with open(tmp_path, "rb") as f:
-                magic = f.read(4)
-
-            if magic != b"%PDF":
-                tmp_path.unlink(missing_ok=True)
-                log.warning(f"  Arquivo inválido (não é PDF): {url}")
-                return "erro"
-
-            tmp_path.rename(filepath)
-            return "sucesso"
-
-        except requests.RequestException as e:
-            log.warning(f"  Tentativa {attempt}/{MAX_RETRIES} falhou: {e}")
-            tmp_path.unlink(missing_ok=True)
-            if attempt < MAX_RETRIES:
-                time.sleep(2**attempt)
-
-    return "erro"
-
-
-# --- CSV ---
-
-
-def setup():
-    PDF_DIR.mkdir(parents=True, exist_ok=True)
-    if not CSV_PATH.exists():
-        with open(CSV_PATH, "w", encoding="utf-8-sig", newline="") as f:
-            csv.DictWriter(f, fieldnames=CSV_COLUMNS).writeheader()
-
-
-def load_already_downloaded() -> dict[str, str]:
-    """Último status registrado de cada id no CSV (para retomada)."""
-    if not CSV_PATH.exists():
-        return {}
-    with open(CSV_PATH, "r", encoding="utf-8-sig", newline="") as f:
-        return {row["id"]: row["status_download"] for row in csv.DictReader(f)}
-
-
-def append_csv(entry: dict):
-    with open(CSV_PATH, "a", encoding="utf-8-sig", newline="") as f:
-        csv.DictWriter(f, fieldnames=CSV_COLUMNS).writerow(entry)
-
-
 # --- Main ---
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--limite", type=int, help="processa só os N primeiros itens")
-    args = parser.parse_args()
-
-    setup()
-    status_anterior = load_already_downloaded()
-    log.info(f"{len(status_anterior)} itens já registrados no CSV")
-
-    session = requests.Session()
-    session.headers.update({"User-Agent": USER_AGENT})
-
-    entries = parse_lista(session)
-    time.sleep(DELAY)
-    # Descarta ids repetidos, mantendo a primeira ocorrência
-    unicos: dict[str, dict] = {}
-    for e in entries:
-        unicos.setdefault(e["id"], e)
-    if len(unicos) < len(entries):
-        log.warning(f"{len(entries) - len(unicos)} ids repetidos descartados")
-    entries = list(unicos.values())
+def main() -> int:
+    coleta = Coleta(BASE, __doc__)
+    entries = parse_lista(coleta.sessao)
     if not entries:
-        log.error("A listagem veio vazia: a página do TRF4 mudou ou está fora do ar.")
-        return 1
-    if args.limite:
-        entries = entries[: args.limite]
+        coleta.falhar("A listagem veio vazia: a página do TRF4 mudou ou está fora do ar.")
 
-    totals = {"sucesso": 0, "ja_existia": 0, "erro": 0, "pulado": 0}
-    total = len(entries)
-    erros_seguidos = 0
-    interrompido = False
-
-    for i, entry in enumerate(entries, 1):
-        anterior = status_anterior.get(entry["id"])
-        filepath = PDF_DIR / f"{entry['id']}.pdf"
-        # O CSV é versionado e os PDFs não: sem o arquivo, baixa de novo
-        if anterior in ("sucesso", "ja_existia") and pdf_local_valido(filepath):
-            totals["pulado"] += 1
-            log.info(f"  [{i}/{total}] {entry['id']} — já processado")
-            continue
-
-        status = download_pdf(session, entry["url_pdf"], filepath)
-        entry["status_download"] = status
-        if status in ("sucesso", "ja_existia"):
-            entry["caminho_local"] = filepath.as_posix()
-        totals[status] += 1
-        # Repetir o erro de execuções anteriores não acrescenta linha
-        if status != anterior:
-            append_csv(entry)
-        status_anterior[entry["id"]] = status
-        log.info(f"  [{i}/{total}] {entry['id']} — {status}")
-
-        if status != "ja_existia":
-            time.sleep(DELAY)
-
-        erros_seguidos = erros_seguidos + 1 if status == "erro" else 0
-        if erros_seguidos >= MAX_ERROS_SEGUIDOS:
-            log.error(
-                f"{erros_seguidos} erros seguidos; o site do TRF4 parece fora do ar. "
-                "Interrompendo (rode de novo depois para retomar)."
-            )
-            interrompido = True
-            break
-
-    log.info("=" * 60)
-    log.info("INCOMPLETO!" if interrompido else "CONCLUÍDO!")
-    log.info(
-        f"  Baixados: {totals['sucesso']} | Já existiam: {totals['ja_existia']} | "
-        f"Pulados (CSV): {totals['pulado']} | Erros: {totals['erro']}"
-    )
-    log.info(f"  PDFs em: {PDF_DIR.resolve()}")
-    log.info(f"  CSV em: {CSV_PATH.resolve()}")
-    return 1 if interrompido else 0
+    for entry in coleta.itens(entries):
+        coleta.baixar(entry, entry["url_pdf"])
+    return coleta.concluir()
 
 
 if __name__ == "__main__":

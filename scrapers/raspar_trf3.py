@@ -15,23 +15,20 @@ O modelo tem três tabelas de interesse, ligadas pela coluna de ID do processo:
 
 Os PDFs ficam em www.trf3.jus.br/documentos/natjus/.
 
-Uso: uv run python scrapers/raspar_trf3.py [--limite N]
+Uso: uv run python scrapers/raspar_trf3.py [--limite N] [--reconferir]
 """
 
-import argparse
 import base64
-import csv
 import hashlib
 import json
-import logging
 import re
 import sys
-import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import requests
+from _acervo import Base, Coleta, log, pedir
 
 # --- Configuração ---
 
@@ -43,17 +40,7 @@ PAINEL_URL = (
 # Se o relatório migrar de cluster, atualizar aqui.
 CLUSTER_URL = "https://wabi-brazil-south-d-primary-api.analysis.windows.net"
 
-OUTPUT_DIR = Path("output/trf3")
-PDF_DIR = OUTPUT_DIR / "pdfs"
-CSV_PATH = OUTPUT_DIR / "metadados.csv"
-
-DELAY = 0.5
-MAX_RETRIES = 3
-TIMEOUT = 30
 PAGE_SIZE = 500
-# Interrompe a coleta após tantos erros seguidos (site fora do ar ou bloqueio)
-MAX_ERROS_SEGUIDOS = 20
-USER_AGENT = "NatJus-TRF3-Scraper/1.0 (pesquisa academica)"
 
 # Coluna de Tabela_Geral com o nº do processo (sic), usada para casar as notas
 # complementares cujo ID não existe na Tabela_Geral
@@ -89,49 +76,47 @@ COLUNAS_DATA_GERAL = {
     "data_nt_tj",
 }
 
-CSV_COLUMNS = [
-    "id",
-    "tipo_documento",
-    "titulo",
-    "url_pdf",
-    "caminho_local",
-    "status_download",
-    "id_painel",
-    "numero_processo",
-    "data_emissao",
-    "ano",
-    "numero_parecer",
-    "tecnologia",
-    "nome_comercial",
-    "doenca",
-    "cid",
-    "descricao_cid",
-    "resposta_tecnica",
-    "custo_medicacao",
-    "periodicidade",
-    "elaborador",
-    "anvisa",
-    "sus",
-    "situacao_processo",
-    "tutela",
-    "sentenca",
-    "recurso_2grau",
-    "data_solicitacao_vara",
-    "data_envio_complementacao",
-    "data_nt_tj",
-    "vara",
-    "processo_sei",
-    "obs_notas_complementares",
-    "url_origem",
-]
-
-logging.basicConfig(
-    level=logging.INFO,
-    format="[%(asctime)s] %(levelname)s: %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S",
+BASE = Base(
+    nome="TRF3",
+    pasta=Path("output/trf3"),
+    user_agent="NatJus-TRF3-Scraper/1.0 (pesquisa academica)",
+    colunas=[
+        "id",
+        "tipo_documento",
+        "titulo",
+        "url_pdf",
+        "caminho_local",
+        "status_download",
+        "id_painel",
+        "numero_processo",
+        "data_emissao",
+        "ano",
+        "numero_parecer",
+        "tecnologia",
+        "nome_comercial",
+        "doenca",
+        "cid",
+        "descricao_cid",
+        "resposta_tecnica",
+        "custo_medicacao",
+        "periodicidade",
+        "elaborador",
+        "anvisa",
+        "sus",
+        "situacao_processo",
+        "tutela",
+        "sentenca",
+        "recurso_2grau",
+        "data_solicitacao_vara",
+        "data_envio_complementacao",
+        "data_nt_tj",
+        "vara",
+        "processo_sei",
+        "obs_notas_complementares",
+        "url_origem",
+    ],
+    nome_pdf=lambda item_id: safe_name(item_id) + ".pdf",
 )
-log = logging.getLogger(__name__)
-
 
 # --- Power BI ---
 
@@ -145,19 +130,6 @@ def resource_key() -> str:
 RESOURCE_KEY = resource_key()
 
 
-def request_with_retry(session, method, url, **kwargs) -> requests.Response:
-    for attempt in range(1, MAX_RETRIES + 1):
-        try:
-            resp = session.request(method, url, timeout=TIMEOUT, **kwargs)
-            resp.raise_for_status()
-            return resp
-        except requests.RequestException as e:
-            log.warning(f"  Tentativa {attempt}/{MAX_RETRIES} falhou para {url}: {e}")
-            if attempt < MAX_RETRIES:
-                time.sleep(2**attempt)
-    raise requests.RequestException(f"Falhou após {MAX_RETRIES} tentativas: {url}")
-
-
 def get_model_info(session: requests.Session) -> dict:
     """Descobre modelId, datasetId e reportId do relatório publicado."""
     url = (
@@ -165,7 +137,7 @@ def get_model_info(session: requests.Session) -> dict:
         "?preferReadOnlySession=true"
     )
     headers = {"X-PowerBI-ResourceKey": RESOURCE_KEY}
-    data = request_with_retry(session, "GET", url, headers=headers).json()
+    data = pedir(session, url, headers=headers, como_json=True)
     model = data["models"][0]
     info = {
         "model_id": model["id"],
@@ -270,12 +242,11 @@ def fetch_table(session, info, entity: str, props: list[str], key: str) -> list[
     restart = None
     while True:
         body = build_query(info, entity, props, key, restart)
-        resp = request_with_retry(session, "POST", api, json=body, headers=headers)
-        rows, restart, complete = decode_dsr(resp.json())
+        dados = pedir(session, api, metodo="POST", json=body, headers=headers, como_json=True)
+        rows, restart, complete = decode_dsr(dados)
         # A página seguinte repete a última linha da anterior; o dict deduplica
         for values in rows:
             rows_by_key[tuple(values)] = dict(zip(props, values))
-        time.sleep(DELAY)
         if complete or not restart or len(rows) < PAGE_SIZE:
             break
     log.info(f"  {entity}: {len(rows_by_key)} linhas")
@@ -293,7 +264,7 @@ def ms_to_date(value) -> str:
     # vêm como texto ISO; mantém o texto
     if isinstance(value, str):
         return value[:10]
-    return datetime.fromtimestamp(int(value) / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
+    return datetime.fromtimestamp(int(value) / 1000, tz=UTC).strftime("%Y-%m-%d")
 
 
 def clean(value) -> str:
@@ -315,7 +286,7 @@ def extract_numero(url: str) -> str:
     """
     nome = url.rsplit("/", 1)[-1]
     m = re.match(
-        r"(?:NT|RT)(?:_COMPL)?[_\s-]*(\d{1,6})(?:[_-]A)?(?:[_-](\d{4}))?(?=[_.-])", nome, re.I
+        r"(?:NT|RT)(?:_COMPL)?[_\s-]*(\d{1,6})(?:[_-]A)?(?:[_-](\d{4}))?(?=[_.-])", nome, re.IGNORECASE
     )
     if not m:
         return ""
@@ -331,7 +302,6 @@ def safe_name(text: str) -> str:
 
 def build_items(session: requests.Session) -> list[dict]:
     info = get_model_info(session)
-    time.sleep(DELAY)
 
     log.info("Consultando tabelas do painel...")
     geral = fetch_table(
@@ -382,7 +352,7 @@ def build_items(session: requests.Session) -> list[dict]:
             if url:
                 item_id += "-" + hashlib.sha1(url.encode()).hexdigest()[:8]
             data = ms_to_date(linha[col_data])
-            item = {c: "" for c in CSV_COLUMNS}
+            item = dict.fromkeys(BASE.colunas, "")
             item.update(metadados(id_painel, processo))
             assunto = " - ".join(x for x in (item["tecnologia"], item["doenca"]) if x)
             item.update({
@@ -403,83 +373,12 @@ def build_items(session: requests.Session) -> list[dict]:
     return items
 
 
-# --- Download ---
-
-
-def pdf_local_valido(filepath: Path) -> bool:
-    if filepath.exists() and filepath.stat().st_size > 0:
-        with open(filepath, "rb") as f:
-            return f.read(4) == b"%PDF"
-    return False
-
-
-def download_pdf(session: requests.Session, url: str, filepath: Path) -> str:
-    """Baixa um PDF com retries. Retorna status: sucesso/erro/ja_existia."""
-    if pdf_local_valido(filepath):
-        return "ja_existia"
-
-    tmp_path = filepath.with_suffix(".tmp")
-    for attempt in range(1, MAX_RETRIES + 1):
-        try:
-            resp = session.get(url, timeout=TIMEOUT, stream=True)
-            resp.raise_for_status()
-            with open(tmp_path, "wb") as f:
-                for chunk in resp.iter_content(chunk_size=8192):
-                    f.write(chunk)
-            with open(tmp_path, "rb") as f:
-                magic = f.read(4)
-            if magic != b"%PDF":
-                tmp_path.unlink(missing_ok=True)
-                log.warning(f"  Arquivo inválido (não é PDF): {url}")
-                return "erro"
-            tmp_path.rename(filepath)
-            return "sucesso"
-        except requests.RequestException as e:
-            log.warning(f"  Tentativa {attempt}/{MAX_RETRIES} falhou: {e}")
-            tmp_path.unlink(missing_ok=True)
-            if attempt < MAX_RETRIES:
-                time.sleep(2**attempt)
-    return "erro"
-
-
-# --- CSV ---
-
-
-def setup():
-    PDF_DIR.mkdir(parents=True, exist_ok=True)
-    if not CSV_PATH.exists():
-        with open(CSV_PATH, "w", encoding="utf-8-sig", newline="") as f:
-            csv.DictWriter(f, fieldnames=CSV_COLUMNS).writeheader()
-
-
-def load_already_downloaded() -> dict[str, str]:
-    """Último status registrado de cada id no CSV (para retomada)."""
-    if not CSV_PATH.exists():
-        return {}
-    with open(CSV_PATH, "r", encoding="utf-8-sig", newline="") as f:
-        return {row["id"]: row["status_download"] for row in csv.DictReader(f)}
-
-
-def append_csv(entry: dict):
-    with open(CSV_PATH, "a", encoding="utf-8-sig", newline="") as f:
-        csv.DictWriter(f, fieldnames=CSV_COLUMNS).writerow(entry)
-
-
 # --- Main ---
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--limite", type=int, help="processa só os N primeiros itens")
-    args = parser.parse_args()
-
-    setup()
-    status_anterior = load_already_downloaded()
-
-    session = requests.Session()
-    session.headers.update({"User-Agent": USER_AGENT})
-
-    items = build_items(session)
+def main() -> int:
+    coleta = Coleta(BASE, __doc__)
+    items = build_items(coleta.sessao)
     total_pdfs = sum(1 for i in items if i["url_pdf"])
     log.info(
         f"Acervo: {len(items)} itens "
@@ -488,58 +387,11 @@ def main():
         f"{total_pdfs} com PDF"
     )
     if not items:
-        log.error("A listagem veio vazia: o painel do TRF3 mudou ou está fora do ar.")
-        return 1
-    if args.limite:
-        items = items[: args.limite]
+        coleta.falhar("A listagem veio vazia: o painel do TRF3 mudou ou está fora do ar.")
 
-    totals = {"sucesso": 0, "ja_existia": 0, "erro": 0, "sem_pdf": 0, "pulado": 0}
-    erros_seguidos = 0
-    interrompido = False
-    for i, item in enumerate(items, 1):
-        anterior = status_anterior.get(item["id"])
-        filepath = PDF_DIR / f"{safe_name(item['id'])}.pdf"
-        # O CSV é versionado e os PDFs não: sem o arquivo, baixa de novo
-        if anterior in ("sucesso", "ja_existia") and pdf_local_valido(filepath):
-            totals["pulado"] += 1
-            log.info(f"  [{i}/{len(items)}] {item['id']} — já processado")
-            continue
-
-        if not item["url_pdf"]:
-            status = "sem_pdf"
-        else:
-            status = download_pdf(session, item["url_pdf"], filepath)
-            if status in ("sucesso", "ja_existia"):
-                item["caminho_local"] = filepath.as_posix()
-            if status != "ja_existia":
-                time.sleep(DELAY)
-        item["status_download"] = status
-        totals[status] += 1
-        # Repetir erro/sem_pdf de execuções anteriores não acrescenta linha
-        if status != anterior:
-            append_csv(item)
-        status_anterior[item["id"]] = status
-        log.info(f"  [{i}/{len(items)}] {item['id']} — {status}")
-
-        erros_seguidos = erros_seguidos + 1 if status == "erro" else 0
-        if erros_seguidos >= MAX_ERROS_SEGUIDOS:
-            log.error(
-                f"{erros_seguidos} erros seguidos; www.trf3.jus.br parece fora do ar. "
-                "Interrompendo (rode de novo depois para retomar)."
-            )
-            interrompido = True
-            break
-
-    log.info("=" * 60)
-    log.info("INCOMPLETO!" if interrompido else "CONCLUÍDO!")
-    log.info(
-        f"  Baixados: {totals['sucesso']} | Já existiam: {totals['ja_existia']} | "
-        f"Pulados (CSV): {totals['pulado']} | Sem PDF: {totals['sem_pdf']} | "
-        f"Erros: {totals['erro']}"
-    )
-    log.info(f"  PDFs em: {PDF_DIR.resolve()}")
-    log.info(f"  CSV em: {CSV_PATH.resolve()}")
-    return 1 if interrompido else 0
+    for item in coleta.itens(items):
+        coleta.baixar(item, item["url_pdf"])
+    return coleta.concluir()
 
 
 if __name__ == "__main__":

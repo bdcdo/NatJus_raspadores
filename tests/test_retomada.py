@@ -1,79 +1,20 @@
-"""Testes de retomada dos raspadores antigos (SP, RJ, MG, DF), sem rede.
+"""Testes de retomada dos raspadores, sem rede.
 
 Rodar da raiz do repo: uv run --with pytest pytest tests/ -q
 """
 
 import base64
-import csv
-import importlib.util
 import json
 import shutil
-import sys
-from pathlib import Path
 
+import _acervo
 import pytest
 import requests
-
-REPO = Path(__file__).resolve().parents[1]
-PDF = b"%PDF-1.4 teste"
+from conftest import PDF, Resp, carregar, linhas, rodar
 
 
-def carregar(nome):
-    spec = importlib.util.spec_from_file_location(nome, REPO / f"scrapers/{nome}.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-class Resp:
-    def __init__(self, status=200, body=PDF, ctype="application/pdf", data=None):
-        self.status_code = status
-        self.content = body
-        self.headers = {"content-type": ctype}
-        self._data = data
-
-    def raise_for_status(self):
-        if self.status_code >= 400:
-            raise requests.HTTPError(f"{self.status_code}")
-
-    def iter_content(self, chunk_size=8192):
-        yield self.content
-
-    def json(self):
-        return self._data
-
-    def close(self):
-        pass
-
-
-class FakeSession:
-    def __init__(self, handler):
-        self.handler = handler
-        self.headers = {}
-        self.calls = []
-
-    def get(self, url, **kw):
-        self.calls.append(url)
-        return self.handler(url, kw)
-
-
-def linhas(mod):
-    with open(mod.CSV_PATH, encoding="utf-8-sig") as f:
-        return list(csv.DictReader(f))
-
-
-@pytest.fixture
-def ambiente(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr("time.sleep", lambda s: None)
-    monkeypatch.setattr(sys, "argv", ["raspador"])
-    return tmp_path
-
-
-def rodar(mod, monkeypatch, handler):
-    sess = FakeSession(handler)
-    monkeypatch.setattr(mod.requests, "Session", lambda: sess)
-    return mod.main(), sess
+def status(mod):
+    return [(r[mod.BASE.coluna_id], r["status_download"]) for r in linhas(mod)]
 
 
 # --- RJ ---
@@ -84,6 +25,8 @@ def rj_handler(estado):
         nome = url.rsplit("/", 1)[-1]
         if estado.get(nome) == "ok":
             return Resp()
+        if estado.get(nome) == "fora":
+            return Resp(status=500, ctype="text/html")
         return Resp(status=404, ctype="text/html")
     return h
 
@@ -103,28 +46,41 @@ def rj_lista(mod, monkeypatch, por_ano):
 def test_rj_retomada(ambiente, monkeypatch):
     mod = carregar("raspar_rj")
     rj_lista(mod, monkeypatch, {2019: ["a.pdf", "b.pdf"], 2020: ["c.pdf", "a.pdf"]})
-    estado = {"a.pdf": "ok", "b.pdf": "erro", "c.pdf": "ok"}
+    estado = {"a.pdf": "ok", "c.pdf": "ok"}  # b dá 404
 
     code, _ = rodar(mod, monkeypatch, rj_handler(estado))
     assert code == 0
-    assert [(r["arquivo_local"], r["status_download"]) for r in linhas(mod)] == [
-        ("a.pdf", "sucesso"), ("b.pdf", "erro"), ("c.pdf", "sucesso")]
+    assert status(mod) == [("a.pdf", "sucesso"), ("b.pdf", "sem_pdf"), ("c.pdf", "sucesso")]
 
-    # 2ª rodada: b continua com erro (sem linha nova); a e c são pulados sem pedido
+    # 2ª rodada: nada é pedido (baixados com PDF no disco, b sem PDF na origem)
     code, sess = rodar(mod, monkeypatch, rj_handler(estado))
-    assert code == 0 and len(linhas(mod)) == 3
-    assert [c.rsplit("/", 1)[-1] for c in sess.calls] == ["b.pdf"]  # 404 não é repetido
+    assert code == 0 and len(linhas(mod)) == 3 and sess.calls == []
 
-    # 3ª: b volta; só a mudança vira linha
+    # --reconferir pede b de novo; só a mudança vira linha
     estado["b.pdf"] = "ok"
-    rodar(mod, monkeypatch, rj_handler(estado))
-    assert [r["status_download"] for r in linhas(mod)][-1] == "sucesso" and len(linhas(mod)) == 4
+    _, sess = rodar(mod, monkeypatch, rj_handler(estado), "--reconferir")
+    assert sess.calls == ["https://x/b.pdf"]
+    assert status(mod)[-1] == ("b.pdf", "sucesso") and len(linhas(mod)) == 4
 
     # Clone novo: CSV marca sucesso, PDFs ausentes -> baixa de novo, sem linha nova
-    shutil.rmtree(mod.PDF_DIR)
+    shutil.rmtree(mod.BASE.pdfs)
     code, sess = rodar(mod, monkeypatch, rj_handler(estado))
     assert code == 0 and len(sess.calls) == 3 and len(linhas(mod)) == 4
-    assert sorted(p.name for p in mod.PDF_DIR.iterdir()) == ["a.pdf", "b.pdf", "c.pdf"]
+    assert sorted(p.name for p in mod.BASE.pdfs.iterdir()) == ["a.pdf", "b.pdf", "c.pdf"]
+
+
+def test_rj_url_corrigida(ambiente, monkeypatch):
+    mod = carregar("raspar_rj")
+    rj_lista(mod, monkeypatch, {2025: ["parecer-0232-02025.pdf"]})
+    code, sess = rodar(mod, monkeypatch, rj_handler({"parecer-0232-2025.pdf": "ok"}))
+    assert code == 0
+    assert [c.rsplit("/", 1)[-1] for c in sess.calls] == [
+        "parecer-0232-02025.pdf", "parecer-0232-2025.pdf"]
+    # A chave continua o nome publicado; a URL gravada é a que serviu
+    linha = linhas(mod)[0]
+    assert linha["arquivo_local"] == "parecer-0232-02025.pdf"
+    assert linha["url_pdf"] == "https://x/parecer-0232-2025.pdf"
+    assert linha["status_download"] == "sucesso"
 
 
 def test_rj_ano_vazio_falha(ambiente, monkeypatch):
@@ -155,18 +111,16 @@ def test_rj_link_quebrado_nao_dispara_disjuntor(ambiente, monkeypatch):
     code, sess = rodar(mod, monkeypatch, rj_handler({}))  # tudo 404
     assert code == 0 and len(linhas(mod)) == 25
     assert len(sess.calls) == 25  # 4xx não é repetido
+    assert {s for _, s in status(mod)} == {"sem_pdf"}
 
 
 def test_rj_fora_do_ar_dispara_disjuntor(ambiente, monkeypatch):
     mod = carregar("raspar_rj")
     nomes = [f"p{i}.pdf" for i in range(25)]
     rj_lista(mod, monkeypatch, {2019: nomes})
-    rodar(mod, monkeypatch, rj_handler({}))  # 1ª rodada: todos com erro (404)
-
-    def fora(url, kw):
-        raise requests.ConnectionError("fora do ar")
-    code, _ = rodar(mod, monkeypatch, fora)
-    assert code == 1  # mesmo com os itens já marcados como erro
+    code, sess = rodar(mod, monkeypatch, rj_handler(dict.fromkeys(nomes, "fora")))
+    assert code == 1 and len(linhas(mod)) == 20
+    assert len(sess.calls) == 60  # 3 tentativas por item
 
 
 def test_rj_ano_com_erro_http_segue(ambiente, monkeypatch):
@@ -186,8 +140,12 @@ def test_rj_ano_com_erro_http_segue(ambiente, monkeypatch):
 # --- MG ---
 
 
-def mg_setup(mod, monkeypatch, uuids, links):
-    monkeypatch.setattr(mod, "get_pdf_link", lambda s, u: links[u])
+def mg_setup(mod, monkeypatch, uuids, links, pedidos_link=None):
+    def get_pdf_link(session, uuid, tentativas):
+        if pedidos_link is not None:
+            pedidos_link.append(uuid)
+        return links[uuid]
+    monkeypatch.setattr(mod, "get_pdf_link", get_pdf_link)
 
     def h(url, kw):
         if "discover" in url:
@@ -196,29 +154,34 @@ def mg_setup(mod, monkeypatch, uuids, links):
             return Resp(data={"_embedded": {"searchResult": {
                 "page": {"totalPages": 1 if uuids else 0, "totalElements": len(uuids)},
                 "_embedded": {"objects": objs}}}})
-        return Resp() if url.endswith("ok") else Resp(status=500)
+        if url.endswith("ok"):
+            return Resp()
+        if url.endswith("docx"):
+            return Resp(body=b"PK\x03\x04", ctype="application/msword")
+        return Resp(status=500)
     return h
 
 
 def test_mg_retomada(ambiente, monkeypatch):
     mod = carregar("raspar_mg")
-    links = {"u1": "https://x/ok", "u2": "https://x/falha", "u3": "", "u4": None}
-    h = mg_setup(mod, monkeypatch, ["u1", "u2", "u3", "u4", "u1"], links)
+    links = {"u1": "https://x/ok", "u2": "https://x/falha", "u3": "", "u4": None,
+             "u5": "https://x/a.docx"}
+    pedidos_link = []
+    h = mg_setup(mod, monkeypatch, ["u1", "u2", "u3", "u4", "u5", "u1"], links, pedidos_link)
     assert rodar(mod, monkeypatch, h)[0] == 0
-    assert [(r["uuid"], r["status_download"]) for r in linhas(mod)] == [
-        ("u1", "sucesso"), ("u2", "erro"), ("u3", "sem_pdf"), ("u4", "erro")]
+    assert status(mod) == [
+        ("u1", "sucesso"), ("u2", "erro"), ("u3", "sem_pdf"), ("u4", "erro"), ("u5", "sem_pdf")]
 
-    assert rodar(mod, monkeypatch, h)[0] == 0
-    assert len(linhas(mod)) == 4  # nada mudou, nada gravado
+    # 2ª rodada: só os erros são pedidos, uma vez cada; o u2 usa o link do CSV
+    pedidos_link.clear()
+    _, sess = rodar(mod, monkeypatch, h)
+    assert len(linhas(mod)) == 5  # nada mudou, nada gravado
+    assert pedidos_link == ["u4"]
+    assert [c for c in sess.calls if "discover" not in c] == ["https://x/falha"]
 
-    links["u2"] = "https://x/ok"
+    shutil.rmtree(mod.BASE.pdfs)
     rodar(mod, monkeypatch, h)
-    assert linhas(mod)[-1]["uuid"] == "u2" and linhas(mod)[-1]["status_download"] == "sucesso"
-
-    shutil.rmtree(mod.PDF_DIR)
-    rodar(mod, monkeypatch, h)
-    assert (mod.PDF_DIR / "u1.pdf").exists() and (mod.PDF_DIR / "u2.pdf").exists()
-    assert len(linhas(mod)) == 5
+    assert (mod.BASE.pdfs / "u1.pdf").exists() and len(linhas(mod)) == 5
 
 
 def test_mg_disjuntor_ignora_erros_antigos(ambiente, monkeypatch):
@@ -226,8 +189,10 @@ def test_mg_disjuntor_ignora_erros_antigos(ambiente, monkeypatch):
     uuids = [f"u{i}" for i in range(25)]
     h = mg_setup(mod, monkeypatch, uuids, {u: "https://x/falha" for u in uuids})
     assert rodar(mod, monkeypatch, h)[0] == 1 and len(linhas(mod)) == 20
-    # Os 20 que já davam erro não contam: segue até o fim (5 novos < 20)
-    assert rodar(mod, monkeypatch, h)[0] == 0 and len(linhas(mod)) == 25
+    # Os 20 que já davam erro não contam (e têm uma tentativa só): segue até o fim
+    code, sess = rodar(mod, monkeypatch, h)
+    assert code == 0 and len(linhas(mod)) == 25
+    assert len([c for c in sess.calls if "discover" not in c]) == 20 + 5 * 3
 
 
 def test_mg_lista_vazia_falha(ambiente, monkeypatch):
@@ -237,9 +202,9 @@ def test_mg_lista_vazia_falha(ambiente, monkeypatch):
 
 def test_mg_limite(ambiente, monkeypatch):
     mod = carregar("raspar_mg")
-    monkeypatch.setattr(sys, "argv", ["raspador", "--limite", "2"])
     links = {u: "https://x/ok" for u in ["u1", "u2", "u3"]}
-    assert rodar(mod, monkeypatch, mg_setup(mod, monkeypatch, list(links), links))[0] == 0
+    h = mg_setup(mod, monkeypatch, list(links), links)
+    assert rodar(mod, monkeypatch, h, "--limite", "2")[0] == 0
     assert [r["uuid"] for r in linhas(mod)] == ["u1", "u2"]
 
 
@@ -253,33 +218,42 @@ def sp_setup(mod, monkeypatch, ids, estado):
 
     def h(url, kw):
         i = int(url.rsplit("/", 1)[-1])
-        if estado.get(i) == "ok":
-            inner = {"AnexoConteudo": {"Conteudo": base64.b64encode(PDF).decode()},
+        if estado.get(i) in ("ok", "nao_pdf"):
+            conteudo = PDF if estado[i] == "ok" else b"<html>"
+            inner = {"AnexoConteudo": {"Conteudo": base64.b64encode(conteudo).decode()},
                      "NomeArquivo": f"{i}.pdf"}
             return Resp(data={"ListaRetorno": json.dumps(inner)})
+        if estado.get(i) == "404":
+            return Resp(status=404)
+        if estado.get(i) == "envelope":
+            return Resp(data={"Sucesso": False, "Mensagem": "erro interno"})
         return Resp(status=500)
     return h
 
 
 def test_sp_retomada(ambiente, monkeypatch):
     mod = carregar("raspar_sp")
-    estado = {1: "ok", 2: "erro"}
-    h = sp_setup(mod, monkeypatch, [1, 2, 1], estado)
+    estado = {1: "ok", 2: "erro", 3: "nao_pdf", 4: "404", 5: "envelope"}
+    h = sp_setup(mod, monkeypatch, [1, 2, 1, 3, 4, 5], estado)
     assert rodar(mod, monkeypatch, h)[0] == 0
-    assert [(r["id"], r["status_download"]) for r in linhas(mod)] == [("1", "sucesso"), ("2", "erro")]
+    assert status(mod) == [
+        ("1", "sucesso"), ("2", "erro"), ("3", "sem_pdf"), ("4", "sem_pdf"), ("5", "erro")]
+    estado[5] = "404"
+    assert linhas(mod)[0]["nome_arquivo"] == "1.pdf"
 
     _, sess = rodar(mod, monkeypatch, h)
-    assert len(linhas(mod)) == 2 and all(c.endswith("/2") for c in sess.calls)
+    assert sess.calls == [mod.ANEXO_URL + "2", mod.ANEXO_URL + "5"]  # uma tentativa cada
+    assert len(linhas(mod)) == 6
 
     estado[2] = "ok"
     rodar(mod, monkeypatch, h)
-    ultima = linhas(mod)[-1]
-    assert (ultima["id"], ultima["status_download"]) == ("2", "sucesso")
+    assert status(mod)[-1] == ("2", "sucesso")
 
-    shutil.rmtree(mod.PDF_DIR)
+    shutil.rmtree(mod.BASE.pdfs)
     _, sess = rodar(mod, monkeypatch, h)
-    assert len(sess.calls) == 2 and len(linhas(mod)) == 3
-    assert not list(mod.PDF_DIR.glob("*.tmp"))
+    assert len(sess.calls) == 2 and len(linhas(mod)) == 7
+    assert linhas(mod)[0]["nome_arquivo"] == "1.pdf"
+    assert not list(mod.BASE.pdfs.glob("*.tmp"))
 
 
 def test_sp_lista_vazia_falha(ambiente, monkeypatch):
@@ -317,30 +291,53 @@ def test_df_retomada(ambiente, monkeypatch):
     existentes = {base, base + 2, base + 150}  # lacuna > 100 depois do 3º
     code, sess = rodar(mod, monkeypatch, df_handler(existentes, fora={base + 1}))
     assert code == 0
-    assert [(r["id"], r["status_download"]) for r in linhas(mod)] == [
-        (str(base), "sucesso"), (str(base + 1), "erro"), (str(base + 2), "sucesso")]
-    # números sem PDF nunca registrados ficam fora do CSV
+    assert status(mod) == [(str(base), "sucesso"), (str(base + 1), "erro"), (str(base + 2), "sucesso")]
+    # os 100 números depois do último PDF ficam fora do CSV
 
-    # erro vira sem_pdf (registrado, porque mudou); pulados não geram pedido
+    # o erro vira sem_pdf (lacuna antes de um PDF, registrada); pulados não geram pedido
     code, sess = rodar(mod, monkeypatch, df_handler(existentes))
     assert code == 0
-    assert linhas(mod)[-1]["id"] == str(base + 1) and linhas(mod)[-1]["status_download"] == "sem_pdf"
+    assert status(mod)[-1] == (str(base + 1), "sem_pdf")
     assert not any(c.endswith(f"/{base}.pdf") for c in sess.calls)
 
+    # 3ª rodada: a lacuna não é pedida de novo; só os 100 do fim
+    _, sess = rodar(mod, monkeypatch, df_handler(existentes))
+    assert not any(c.endswith(f"/{base + 1}.pdf") for c in sess.calls)
+    assert len(sess.calls) == 100
+
     # clone novo: baixa de novo sem linhas novas
-    shutil.rmtree(mod.PDF_DIR)
+    shutil.rmtree(mod.BASE.pdfs)
     n = len(linhas(mod))
     code, sess = rodar(mod, monkeypatch, df_handler(existentes))
-    assert code == 0 and len(linhas(mod)) == n and (mod.PDF_DIR / f"{base}.pdf").exists()
+    assert code == 0 and len(linhas(mod)) == n and (mod.BASE.pdfs / f"{base}.pdf").exists()
+
+
+def test_df_lacunas_entram_no_csv(ambiente, monkeypatch):
+    mod = carregar("raspar_df")
+    monkeypatch.setattr(mod, "get_title", lambda s, i: "")
+    base = mod.ID_MIN
+    rodar(mod, monkeypatch, df_handler({base, base + 3}))
+    assert status(mod) == [
+        (str(base), "sucesso"), (str(base + 1), "sem_pdf"),
+        (str(base + 2), "sem_pdf"), (str(base + 3), "sucesso")]
+
+
+def test_df_erro_nao_prova_lacuna(ambiente, monkeypatch):
+    """Números sem PDF seguidos de um erro de rede não entram no CSV: podem ser o fim do acervo."""
+    mod = carregar("raspar_df")
+    monkeypatch.setattr(mod, "get_title", lambda s, i: "")
+    base = mod.ID_MIN
+    rodar(mod, monkeypatch, df_handler({base}, fora={base + 3}))
+    assert status(mod) == [(str(base), "sucesso"), (str(base + 3), "erro")]
 
 
 def df_semear(mod, ids, com_pdf):
     """Registra ids como baixados no CSV (e, com com_pdf, põe os PDFs no disco)."""
-    mod.PDF_DIR.mkdir(parents=True)
+    mod.BASE.pdfs.mkdir(parents=True)
     for i in ids:
-        mod.append_csv({"id": i, "status_download": "sucesso"})
+        _acervo.acrescentar_csv(mod.BASE, {"id": i, "status_download": "sucesso"})
         if com_pdf:
-            (mod.PDF_DIR / f"{i}.pdf").write_bytes(PDF)
+            (mod.BASE.pdfs / f"{i}.pdf").write_bytes(PDF)
 
 
 def test_df_passa_do_antigo_teto(ambiente, monkeypatch):
@@ -359,6 +356,7 @@ def test_df_site_mudou_falha(ambiente, monkeypatch):
     # CSV diz que 933 existe, mas agora nada devolve PDF (clone novo)
     df_semear(mod, [mod.ID_MIN], com_pdf=False)
     assert rodar(mod, monkeypatch, df_handler(set()))[0] == 1
+    assert status(mod) == [(str(mod.ID_MIN), "sucesso")]  # o sucesso antigo não vira sem_pdf
 
 
 def test_df_sem_csv_e_sem_pdf_falha(ambiente, monkeypatch):
@@ -373,7 +371,22 @@ def test_df_disjuntor(ambiente, monkeypatch):
     assert len(linhas(mod)) == 20
 
 
-# --- raspadores novos: listagem vazia ---
+# --- RN ---
+
+
+def test_rn_nao_pdf_fica_erro(ambiente, monkeypatch):
+    """Na JFRN a resposta que não é PDF é o servidor inteiro fora: erro, e para depois de 3."""
+    mod = carregar("raspar_rn")
+    itens = [{"id": i, "textoParecer": f"texto {i}"} for i in range(1, 6)]
+    monkeypatch.setattr(mod, "listar_notas", lambda s, limite=None: itens)
+    code, sess = rodar(mod, monkeypatch, lambda u, k: Resp(body=b"<html>", ctype="text/html"))
+    assert code == 0
+    assert {s for _, s in status(mod)} == {"erro"} and len(linhas(mod)) == 5
+    assert len(sess.calls) == 3
+    assert (mod.TEXTO_DIR / "jfrn_5.txt").read_text() == "texto 5"
+
+
+# --- listagem vazia ---
 
 
 @pytest.mark.parametrize("nome,func", [
@@ -382,7 +395,7 @@ def test_df_disjuntor(ambiente, monkeypatch):
     ("raspar_trf4_londrina", "parse_lista"), ("raspar_trf4_telessaude", "parse_lista"),
     ("raspar_rn", "listar_notas"),
 ])
-def test_novos_lista_vazia_falha(ambiente, monkeypatch, nome, func):
+def test_lista_vazia_falha(ambiente, monkeypatch, nome, func):
     mod = carregar(nome)
     monkeypatch.setattr(mod, func, lambda *a, **k: [])
     assert rodar(mod, monkeypatch, lambda u, k: Resp())[0] == 1

@@ -14,19 +14,24 @@ link do PDF (com token assinado), o CID, o tipo de tecnologia e a conclusão
 (favorável/não favorável). Se a página falhar, usamos o token da lista, quando
 houver.
 
-Uso: uv run python scrapers/raspar_trf4_telessaude.py [--limite N]
+Uso: uv run python scrapers/raspar_trf4_telessaude.py [--limite N] [--reconferir]
 """
 
-import argparse
-import csv
-import logging
 import re
 import sys
-import time
 from pathlib import Path
 from urllib.parse import urljoin
 
 import requests
+from _acervo import (
+    BAIXADO,
+    ERRO,
+    Base,
+    Coleta,
+    e_definitiva,
+    log,
+    pedir,
+)
 from bs4 import BeautifulSoup
 
 # --- Configuração ---
@@ -36,35 +41,31 @@ LISTA_URL = (
 )
 ENATJUS_URL = "https://www.pje.jus.br/e-natjus/notaTecnica-dados.php"
 
-OUTPUT_DIR = Path("output/trf4_telessaude")
-PDF_DIR = OUTPUT_DIR / "pdfs"
-CSV_PATH = OUTPUT_DIR / "metadados.csv"
-
-DELAY = 0.5
-MAX_RETRIES = 3
-TIMEOUT = 30
 TIMEOUT_LISTA = 120  # a página da lista tem ~3 MB
-# Interrompe a coleta após tantos erros seguidos (e-NatJus fora do ar ou bloqueio)
-MAX_ERROS_SEGUIDOS = 20
-USER_AGENT = "NatJus-TRF4-TELESSAUDE-Scraper/1.0 (pesquisa academica)"
 
-CSV_COLUMNS = [
-    "id",
-    "titulo",
-    "data_conclusao",
-    "ano",
-    "doenca",
-    "cid",
-    "tecnologia",
-    "tipo_tecnologia",
-    "conclusao",
-    "status_nota",
-    "url_origem",
-    "url_nota",
-    "url_pdf",
-    "caminho_local",
-    "status_download",
-]
+BASE = Base(
+    nome="e-NatJus / TRF4 Telessaúde",
+    pasta=Path("output/trf4_telessaude"),
+    user_agent="NatJus-TRF4-TELESSAUDE-Scraper/1.0 (pesquisa academica)",
+    nome_pdf="nt_{}.pdf".format,
+    colunas=[
+        "id",
+        "titulo",
+        "data_conclusao",
+        "ano",
+        "doenca",
+        "cid",
+        "tecnologia",
+        "tipo_tecnologia",
+        "conclusao",
+        "status_nota",
+        "url_origem",
+        "url_nota",
+        "url_pdf",
+        "caminho_local",
+        "status_download",
+    ],
+)
 
 # Rótulos usados na lista para a tecnologia, em ordem de preferência
 ROTULOS_TECNOLOGIA = [
@@ -80,30 +81,7 @@ ROTULOS_TECNOLOGIA = [
 RE_DATA = re.compile(r"\b(\d{2}/\d{2}/\d{4})\b")
 RE_CID = re.compile(r"^\s*([A-Z]\d{2}(?:\.\d+)?)\s*-")
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="[%(asctime)s] %(levelname)s: %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S",
-)
-log = logging.getLogger(__name__)
-
-
 # --- Funções auxiliares ---
-
-
-def fetch_with_retry(
-    session: requests.Session, url: str, params=None, timeout: int = TIMEOUT
-) -> requests.Response:
-    for attempt in range(1, MAX_RETRIES + 1):
-        try:
-            resp = session.get(url, params=params, timeout=timeout)
-            resp.raise_for_status()
-            return resp
-        except requests.RequestException as e:
-            log.warning(f"  Tentativa {attempt}/{MAX_RETRIES} falhou para {url}: {e}")
-            if attempt < MAX_RETRIES:
-                time.sleep(2**attempt)
-    raise requests.RequestException(f"Falhou após {MAX_RETRIES} tentativas: {url}")
 
 
 def limpa(texto: str) -> str:
@@ -148,7 +126,7 @@ def parse_paragrafo(p) -> dict:
 def parse_lista(session: requests.Session) -> list[dict]:
     """Baixa a página da lista e retorna um item por nota (sem repetir id)."""
     log.info(f"Buscando lista: {LISTA_URL}")
-    resp = fetch_with_retry(session, LISTA_URL, timeout=TIMEOUT_LISTA)
+    resp = pedir(session, LISTA_URL, timeout=TIMEOUT_LISTA)
     # O portal do TRF4 serve ISO-8859-1
     soup = BeautifulSoup(resp.content.decode("iso-8859-1"), "html.parser")
     conteudo = soup.find(id="divConteudo") or soup
@@ -172,7 +150,7 @@ def parse_lista(session: requests.Session) -> list[dict]:
         campos = parse_paragrafo(p) if p else {}
         m_cid = RE_CID.match(campos.get("doenca", ""))
 
-        entry = {c: "" for c in CSV_COLUMNS}
+        entry = dict.fromkeys(BASE.colunas, "")
         entry.update(
             {
                 "id": item_id,
@@ -191,16 +169,18 @@ def parse_lista(session: requests.Session) -> list[dict]:
     return entries
 
 
-def get_dados_enatjus(session: requests.Session, item_id: str) -> dict | None:
+def get_dados_enatjus(session: requests.Session, item_id: str, tentativas: int) -> dict | None:
     """Abre a página pública da nota no e-NatJus e extrai PDF e metadados.
 
-    Retorna None se a página não puder ser obtida.
+    Retorna {} se a página não existe (4xx) e None se não pôde ser obtida.
     """
     try:
-        resp = fetch_with_retry(session, ENATJUS_URL, params={"idNotaTecnica": item_id})
+        resp = pedir(
+            session, ENATJUS_URL, params={"idNotaTecnica": item_id}, tentativas=tentativas
+        )
     except requests.RequestException as e:
         log.warning(f"  Página do e-NatJus indisponível para {item_id}: {e}")
-        return None
+        return {} if e_definitiva(e) else None
     soup = BeautifulSoup(resp.text, "html.parser")
     dados = {}
 
@@ -242,167 +222,35 @@ def completa_entry(entry: dict, dados: dict):
             entry["data_conclusao"] = m.group(1)
 
 
-# --- Download ---
-
-
-def pdf_local_valido(filepath: Path) -> bool:
-    if filepath.exists() and filepath.stat().st_size > 0:
-        with open(filepath, "rb") as f:
-            return f.read(4) == b"%PDF"
-    return False
-
-
-def download_pdf(session: requests.Session, url: str, filepath: Path) -> str:
-    """Baixa um PDF com retries. Retorna status: sucesso/erro/ja_existia."""
-    if pdf_local_valido(filepath):
-        return "ja_existia"
-
-    tmp_path = filepath.with_suffix(".tmp")
-
-    for attempt in range(1, MAX_RETRIES + 1):
-        try:
-            resp = session.get(url, timeout=TIMEOUT, stream=True)
-            resp.raise_for_status()
-
-            with open(tmp_path, "wb") as f:
-                for chunk in resp.iter_content(chunk_size=8192):
-                    f.write(chunk)
-
-            with open(tmp_path, "rb") as f:
-                magic = f.read(4)
-
-            if magic != b"%PDF":
-                tmp_path.unlink(missing_ok=True)
-                log.warning(f"  Arquivo inválido (não é PDF): {url}")
-                return "erro"
-
-            tmp_path.rename(filepath)
-            return "sucesso"
-
-        except requests.RequestException as e:
-            log.warning(f"  Tentativa {attempt}/{MAX_RETRIES} falhou: {e}")
-            tmp_path.unlink(missing_ok=True)
-            if attempt < MAX_RETRIES:
-                time.sleep(2**attempt)
-
-    return "erro"
-
-
-# --- CSV ---
-
-
-def setup():
-    PDF_DIR.mkdir(parents=True, exist_ok=True)
-    if not CSV_PATH.exists():
-        with open(CSV_PATH, "w", encoding="utf-8-sig", newline="") as f:
-            csv.DictWriter(f, fieldnames=CSV_COLUMNS).writeheader()
-
-
-def load_already_downloaded() -> dict[str, str]:
-    """Último status registrado de cada id no CSV (para retomada)."""
-    if not CSV_PATH.exists():
-        return {}
-    with open(CSV_PATH, "r", encoding="utf-8-sig", newline="") as f:
-        return {row["id"]: row["status_download"] for row in csv.DictReader(f)}
-
-
-def append_csv(entry: dict):
-    with open(CSV_PATH, "a", encoding="utf-8-sig", newline="") as f:
-        csv.DictWriter(f, fieldnames=CSV_COLUMNS).writerow(entry)
-
-
 # --- Main ---
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--limite", type=int, help="processa só os N primeiros itens")
-    args = parser.parse_args()
-
-    setup()
-    status_anterior = load_already_downloaded()
-    log.info(f"{len(status_anterior)} itens já registrados no CSV")
-
-    session = requests.Session()
-    session.headers.update({"User-Agent": USER_AGENT})
-
-    entries = parse_lista(session)
-    time.sleep(DELAY)
+def main() -> int:
+    coleta = Coleta(BASE, __doc__)
+    entries = parse_lista(coleta.sessao)
     if not entries:
-        log.error("A listagem veio vazia: a página do TRF4 mudou ou está fora do ar.")
-        return 1
-    if args.limite:
-        entries = entries[: args.limite]
+        coleta.falhar("A listagem veio vazia: a página do TRF4 mudou ou está fora do ar.")
 
-    totals = {"sucesso": 0, "ja_existia": 0, "erro": 0, "sem_pdf": 0, "pulado": 0}
-    total = len(entries)
-    erros_seguidos = 0
-    interrompido = False
-
-    for i, entry in enumerate(entries, 1):
-        anterior = status_anterior.get(entry["id"])
-        filepath = PDF_DIR / f"nt_{entry['id']}.pdf"
-        pdf_ok = pdf_local_valido(filepath)
-        # O CSV é versionado e os PDFs não: sem o arquivo, baixa de novo
-        if anterior in ("sucesso", "ja_existia") and pdf_ok:
-            totals["pulado"] += 1
-            log.info(f"  [{i}/{total}] {entry['id']} — já processado")
-            continue
-
-        dados = get_dados_enatjus(session, entry["id"])
-        time.sleep(DELAY)
+    for entry in coleta.itens(entries):
+        item_id = entry["id"]
+        dados = get_dados_enatjus(coleta.sessao, item_id, coleta.tentativas(item_id))
         if dados:
             completa_entry(entry, dados)
             entry["url_pdf"] = dados.get("url_pdf", "")
         if not entry["url_pdf"] and "token=nt:" in entry["url_nota"]:
             # Fallback: o próprio link da lista já é o PDF
             entry["url_pdf"] = entry["url_nota"]
+        entry["ano"] = entry["data_conclusao"][-4:]
 
-        if pdf_ok:
-            status = "ja_existia"
-        elif entry["url_pdf"]:
-            status = download_pdf(session, entry["url_pdf"], filepath)
-        else:
-            status = "sem_pdf"
-        if status in ("sucesso", "ja_existia"):
-            entry["caminho_local"] = filepath.as_posix()
+        status = coleta.obter(entry, entry["url_pdf"])
         if dados is None:
             # Sem a página do e-NatJus faltam CID, conclusão etc.: fica como
             # erro para a retomada buscar de novo (o PDF, se veio, fica no disco)
-            status = "erro"
-
-        entry["ano"] = entry["data_conclusao"][-4:] if entry["data_conclusao"] else ""
-        entry["status_download"] = status
-        totals[status] += 1
-
-        # Repetir erro/sem_pdf de execuções anteriores não acrescenta linha
-        if status != anterior:
-            append_csv(entry)
-        status_anterior[entry["id"]] = status
-        log.info(f"  [{i}/{total}] {entry['id']} — {status}")
-
-        if status == "sucesso":
-            time.sleep(DELAY)
-
-        erros_seguidos = erros_seguidos + 1 if status == "erro" else 0
-        if erros_seguidos >= MAX_ERROS_SEGUIDOS:
-            log.error(
-                f"{erros_seguidos} erros seguidos; o e-NatJus parece fora do ar. "
-                "Interrompendo (rode de novo depois para retomar)."
-            )
-            interrompido = True
-            break
-
-    log.info("=" * 60)
-    log.info("INCOMPLETO!" if interrompido else "CONCLUÍDO!")
-    log.info(
-        f"  Baixados: {totals['sucesso']} | Já existiam: {totals['ja_existia']} | "
-        f"Pulados (CSV): {totals['pulado']} | Sem PDF: {totals['sem_pdf']} | "
-        f"Erros: {totals['erro']}"
-    )
-    log.info(f"  PDFs em: {PDF_DIR.resolve()}")
-    log.info(f"  CSV em: {CSV_PATH.resolve()}")
-    return 1 if interrompido else 0
+            if status in BAIXADO:
+                entry["caminho_local"] = coleta.pdf(item_id).as_posix()
+            status = ERRO
+        coleta.registrar(entry, status)
+    return coleta.concluir()
 
 
 if __name__ == "__main__":

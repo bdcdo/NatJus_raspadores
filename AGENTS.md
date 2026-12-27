@@ -5,6 +5,7 @@ Guia de padronização para criar novos raspadores neste projeto. Seguir estas c
 ## Estrutura de arquivos
 
 ```
+scrapers/_acervo.py                    # Módulo comum (download, CSV, retomada)
 scrapers/raspar_{sigla_estado}.py      # Script do raspador
 output/{sigla}_{tribunal}/metadados.csv # Metadados coletados
 output/{sigla}_{tribunal}/pdfs/         # PDFs baixados
@@ -15,19 +16,50 @@ Exemplos:
 - `scrapers/raspar_rj.py` -> `output/rj_trf2/`
 - `scrapers/raspar_mg.py` -> `output/mg_tjmg/`
 
-## Funções obrigatórias
+## O módulo comum: `scrapers/_acervo.py`
 
-Todo raspador deve implementar estas funções com estes nomes:
+Tudo o que não é da base fica no `_acervo.py`, igual para todas: sessão HTTP, download do PDF, CSV incremental, retomada, disjuntor, argumentos (`--limite`, `--reconferir`), códigos de saída e log final. Um raspador declara a sua `Base` e escreve só a listagem e a montagem das entradas:
 
-| Função | Responsabilidade |
-|--------|-----------------|
-| `setup()` | Cria diretórios de output (`PDF_DIR.mkdir(parents=True, exist_ok=True)`) |
-| `load_already_downloaded()` | Lê o CSV uma vez para resume. Retorna `dict` id → último status registrado (a última linha de cada id vale) |
-| `download_pdf(session, url, filepath)` | Baixa PDF com retry, valida magic bytes, retorna status |
-| `append_csv(entry)` | Adiciona uma linha ao CSV incrementalmente |
-| `main()` | Orquestra o scraping (setup, resume, coleta, download) e devolve o código de saída (`sys.exit(main())`) |
+```python
+from _acervo import Base, Coleta, log, pedir
 
-Funções adicionais específicas da base são bem-vindas (ex: `parse_year_page()`, `get_pdf_link()`).
+BASE = Base(
+    nome="TJXX",                                   # aparece nas mensagens
+    pasta=Path("output/xx_tjxx"),
+    user_agent="NatJus-XX-Scraper/1.0 (pesquisa academica)",
+    colunas=["id", "titulo", "url_pdf", "caminho_local", "status_download"],
+    # opcionais: coluna_id, codificacao, intervalo, headers, nome_pdf
+)
+
+
+def main() -> int:
+    coleta = Coleta(BASE, __doc__)
+    entradas = listar(coleta.sessao, coleta.limite)   # da base
+    if not entradas:
+        coleta.falhar("A listagem veio vazia: o portal mudou ou está fora do ar.")
+    for entrada in coleta.itens(entradas):            # tira repetidos, aplica --limite, pula os resolvidos
+        coleta.baixar(entrada, entrada["url_pdf"])    # baixa, registra no CSV, conta no disjuntor
+    return coleta.concluir()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+```
+
+| Peça | Para quê |
+|------|----------|
+| `pedir(session, url, ...)` | Pedido da listagem com retry (`como_json=True` devolve o JSON). Não repete a falha definitiva (4xx) |
+| `baixar_pdf(session, url, caminho, ...)` | Download com retry, `.tmp` e renomeação, conferência de `%PDF`; devolve o status |
+| `gravar_pdf(conteudo, caminho)` | Grava um PDF que já veio em memória (base64 do TJSP) |
+| `Coleta.itens(entradas)` | Os itens a processar; aceita gerador (a listagem que pagina enquanto baixa, como no MG) |
+| `Coleta.obter(entrada, url)` | `baixar_pdf` com o caminho e as tentativas do item, sem registrar (para a base que mexe na entrada antes) |
+| `Coleta.baixar(entrada, url)` | `obter` + `registrar`; sem URL, `sem_pdf` |
+| `Coleta.pular(id)` | Se a retomada pula o item (para a base que não usa `itens`, como o TJDFT) |
+| `Coleta.registrar(entrada, status)` | CSV (só se o status mudou), contagem, log e disjuntor |
+| `Coleta.falhar(motivo)` | Falha da rodada: o script termina com código 1 |
+| `Coleta.tentativas(id)` | 1 para o item que já estava com erro, 3 para os outros |
+
+O que é da base continua no raspador: paginação, parsing, colunas extras, o nome do PDF (`nome_pdf`) e os casos especiais (URLs candidatas do TRF2, sondagem por número do TJDFT, base64 do TJSP, texto integral da JFRN, página do e-NatJus na Telessaúde, interrogações nos nomes de Londrina, painel Power BI do TRF3). Os testes importam o módulo da mesma pasta (`tests/conftest.py`).
 
 ## CSV — colunas mínimas obrigatórias
 
@@ -58,131 +90,36 @@ Colunas extras por base são incentivadas:
 
 ## Padrões técnicos
 
-### HTTP
+O `_acervo.py` já aplica estes padrões; não os reimplemente no raspador.
 
-```python
-session = requests.Session()
-session.headers.update({
-    "User-Agent": "NatJus-{ESTADO}-Scraper/1.0 (pesquisa academica)"
-})
-```
+- **HTTP:** `requests.Session` com User-Agent descritivo (`NatJus-{ESTADO}-Scraper/1.0 (pesquisa academica)`), nunca o de um navegador. O TJDFT e o TJSP aceitam o descritivo (conferido em 26/12/2026).
+- **Ritmo:** a sessão espera `intervalo` segundos (padrão 0,5; 1,0 no TJSP) entre dois pedidos, em qualquer parte do raspador. Não ponha `time.sleep` no raspador.
+- **Retry:** 3 tentativas, com espera de 2 s e 4 s, timeout de 30 s. 4xx (menos 401, 403, 407, 408 e 429) não é repetido.
+- **Download:** stream para `.tmp`, conferência de `%PDF`, renomeação. A retomada confia no PDF que está no disco.
+- **Logging:** `log` do `_acervo` (`log.info()`, `log.warning()`, `log.error()`), nunca `print()`.
+- **Caminhos:** `pathlib.Path`, relativos à raiz do projeto (a `Base` monta `pdfs/` e `metadados.csv` a partir de `pasta`).
 
-- Usar `requests.Session()` para manter cookies e connection pooling
-- User-Agent descritivo identificando o raspador
+## Retomada e falhas
 
-### Logging
+- O CSV é incremental: linha nova só quando o status de um id muda, e a última linha de cada id é a que vale.
+- A retomada pula o id `sucesso`/`ja_existia` cujo PDF está no disco (os CSVs vão para o git, os PDFs não: num clone novo, o raspador baixa tudo de novo) e o id `sem_pdf`. `--reconferir` devolve os `sem_pdf` à fila.
+- **Falha definitiva do item:** resposta 4xx (menos 401, 403 e 407, que são bloqueio ou autenticação e podem atingir a coleta inteira, e 408 e 429, que pedem espera) e resposta que não é PDF viram `sem_pdf`, com um pedido só. Exceção: na JFRN a resposta que não é PDF é o servidor inteiro redirecionando para a home, falha temporária; lá ela é `erro` (`nao_pdf=ERRO`), e o raspador deixa de pedir PDFs depois de 3 seguidas, mas continua salvando os textos.
+- **Falha do portal:** erro 5xx ou de rede é `erro`. O item que já estava com `erro` ganha uma tentativa só, reaproveitando o que o CSV já tem (no MG, o link do PDF), e não conta para o disjuntor.
+- **Disjuntor:** 20 erros seguidos em itens que não estavam com erro param a coleta (portal fora do ar), com código 1.
+- **Listagem vazia é site quebrado ou mudado**, não acervo vazio: `coleta.falhar(...)` e código 1 (no TRF2, cada página de ano passado sem PDF; no TJDFT, a busca que para antes do maior número já baixado). Listagem com menos itens do que o site informa só gera aviso.
+- TJDFT: os números sem PDF entre dois PDFs entram no CSV como `sem_pdf`; os 100 números depois do último PDF ficam fora do CSV e são testados em toda rodada (é ali que aparecem as notas novas).
 
-```python
-import logging
+## Definição de pronto da área
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="[%(asctime)s] %(levelname)s: %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S",
-)
-log = logging.getLogger(__name__)
-```
+A área de coleta está pronta, e uma sessão nova não precisa reabri-la, quando:
 
-Usar `log.info()`, `log.warning()`, `log.error()` — nunca `print()`.
+1. todo raspador usa o `_acervo.py` e não reimplementa download, CSV, retomada, disjuntor, retry, pausa ou argumentos;
+2. a política acima vale em todas as bases, e a exceção de uma base está escrita aqui, com o motivo;
+3. uma segunda rodada sem mudança na origem não grava linha nova e só pede: a listagem, os itens com `erro` (uma vez cada) e, no TJDFT, os 100 números depois do último PDF;
+4. `uv run --with pytest pytest tests/ -q` e `uvx ruff check scrapers/ tests/` passam, e cada regra nova tem teste em `tests/test_acervo.py` (módulo) ou `tests/test_retomada.py` (base);
+5. o que falta coletar está na tabela "O que ficou faltando" do README, com a causa e o que resolveria.
 
-### Caminhos
-
-```python
-from pathlib import Path
-
-OUTPUT_DIR = Path("output/{sigla}_{tribunal}")
-PDF_DIR = OUTPUT_DIR / "pdfs"
-CSV_PATH = OUTPUT_DIR / "metadados.csv"
-```
-
-Usar `pathlib.Path` — nunca `os.path.join()`.
-
-### Retry com backoff
-
-```python
-def fetch_with_retry(session, url, params=None):
-    for attempt in range(1, MAX_RETRIES + 1):
-        try:
-            resp = session.get(url, params=params, timeout=TIMEOUT)
-            resp.raise_for_status()
-            return resp
-        except requests.RequestException as e:
-            log.warning(f"  Tentativa {attempt}/{MAX_RETRIES}: {e}")
-            if attempt < MAX_RETRIES:
-                time.sleep(2 ** attempt)
-    raise requests.RequestException(f"Falhou após {MAX_RETRIES} tentativas: {url}")
-```
-
-- 3 tentativas (`MAX_RETRIES = 3`)
-- Backoff exponencial: 2s, 4s entre tentativas
-- `TIMEOUT = 30` segundos por requisição
-
-### Delay entre requisições
-
-```python
-DELAY = 0.5  # segundos entre requisições normais
-```
-
-Mínimo de 0.5s entre requisições. Ajustar para mais se a base tiver rate limiting.
-
-### Download de PDFs com atomic write
-
-```python
-def download_pdf(session, url, filepath):
-    if filepath.exists() and filepath.stat().st_size > 0:
-        with open(filepath, "rb") as f:
-            if f.read(4) == b"%PDF":
-                return "ja_existia"
-
-    tmp_path = filepath.with_suffix(".tmp")
-    for attempt in range(1, MAX_RETRIES + 1):
-        try:
-            resp = session.get(url, timeout=TIMEOUT, stream=True)
-            resp.raise_for_status()
-            with open(tmp_path, "wb") as f:
-                for chunk in resp.iter_content(chunk_size=8192):
-                    f.write(chunk)
-            with open(tmp_path, "rb") as f:
-                if f.read(4) != b"%PDF":
-                    tmp_path.unlink(missing_ok=True)
-                    return "erro"
-            tmp_path.rename(filepath)
-            return "sucesso"
-        except requests.RequestException as e:
-            log.warning(f"  Tentativa {attempt}/{MAX_RETRIES}: {e}")
-            tmp_path.unlink(missing_ok=True)
-            if attempt < MAX_RETRIES:
-                time.sleep(2 ** attempt)
-    return "erro"
-```
-
-- Salvar em `.tmp` e renomear (atomic write)
-- Validar magic bytes `%PDF`
-- Stream download para não estourar memória
-- Pular se já existe e é PDF válido
-
-### Resume (retomada)
-
-```python
-def load_already_downloaded() -> dict[str, str]:
-    """id -> último status registrado (a última linha do id vale)."""
-    status = {}
-    if CSV_PATH.exists():
-        with open(CSV_PATH, "r", encoding="utf-8-sig") as f:
-            for row in csv.DictReader(f):
-                status[row["id"]] = row["status_download"]
-    return status
-```
-
-- Carregar o último status de cada id na inicialização
-- Pular o item só se o último status for `sucesso` ou `ja_existia` **e** o PDF existir no disco (os CSVs vão para o git, os PDFs não: num clone novo, o raspador precisa baixar tudo de novo)
-- Gravar uma linha nova só quando o status mudar (`erro` repetido não acumula linhas) e atualizar o dicionário depois de cada item
-- Parar depois de N erros seguidos (ex.: 20), para não insistir num portal fora do ar, e sair com código 1
-  (exceção: `raspar_rn.py` só deixa de tentar PDFs depois de 3 respostas sem PDF seguidas e continua salvando os textos).
-  Erros definitivos da origem não contam para o disjuntor: no RJ, o link que responde 4xx, pedido uma vez só; no MG, o item que já dava erro na rodada anterior (arquivos com erro 500 permanente)
-- Listagem vazia é site quebrado ou mudado, não acervo vazio: `log.error` e código 1 (no RJ, cada página de ano sem PDF; no DF, a busca que para antes do maior número já baixado)
-- Descartar ids repetidos ao montar a lista de itens
-- Append incremental ao CSV para minimizar perda em interrupção
+Mudança de política (o que é falha definitiva, o que a retomada pula) é decisão do Bruno: muda aqui, no `_acervo.py` e nos testes, num PR só.
 
 ## O que NÃO padronizar
 
@@ -197,10 +134,10 @@ Cada base tem sua própria estrutura. Estas coisas variam e devem ser implementa
 ## Como rodar
 
 ```bash
-uv run python scrapers/raspar_{estado}.py
+uv run python scrapers/raspar_{estado}.py [--limite N] [--reconferir]
 ```
 
-Testes de retomada (sessão simulada, sem rede):
+Testes (sessão simulada, sem rede):
 
 ```bash
 uv run --with pytest pytest tests/ -q
@@ -210,4 +147,4 @@ Os scripts usam caminhos relativos ao diretório raiz do projeto. Sempre rodar a
 
 ## Modelo de referência
 
-Usar `scrapers/raspar_rj.py` como modelo — é o raspador mais maduro, com logging completo, pathlib, atomic writes e status tracking.
+`scrapers/raspar_ce.py` é o raspador mais simples sobre o `_acervo.py` (uma listagem, um PDF por item). Para casos especiais, veja `raspar_rj.py` (URLs candidatas, anos vazios), `raspar_mg.py` (listagem como gerador) e `raspar_df.py` (sondagem por número).
